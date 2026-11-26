@@ -304,7 +304,10 @@ function PreviewBody({
       </div>
     );
   }
-  if (file.kind === "pdf" || file.kind === "web") {
+  if (file.kind === "pdf") {
+    return <iframe className="preview-frame" src={`${file.url}#view=FitH`} title={file.path} />;
+  }
+  if (file.kind === "web") {
     return <iframe className="preview-frame" src={file.url} title={file.path} />;
   }
   if (isDocxFile(file)) {
@@ -352,7 +355,7 @@ function DocxPreview({ file }: { file: OpenFile }) {
         await renderAsync(data, host.current, undefined, {
           className: "docx-body",
           inWrapper: true,
-          ignoreWidth: false,
+          ignoreWidth: true,
           ignoreHeight: false,
           breakPages: true,
           useBase64URL: true,

@@ -3066,3 +3066,21 @@ select option:checked {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
 .docx-note { color: #e8e8e8; font-family: var(--sans); text-align: center; margin: 16px 0; }
+
+/* Markdown 代码块在浅色主题下也保持深底浅字 */
+.md-body pre { background: #1e1e1d; color: #e9e9e5; }
+.md-body pre code { color: inherit; background: none; }
+.md-body :not(pre) > code { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+/* Word 页面按容器宽度排版，避免左右被裁 */
+.docx-view { align-items: stretch; }
+.docx-host { width: 100%; max-width: 100%; }
+.docx-view .docx-wrapper { width: 100%; padding: 0; align-items: stretch; }
+.docx-view .docx-wrapper > section.docx {
+  width: auto !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box;
+}
+
+/* Word 预览页边距收敛，正文占满阅读区 */
+.docx-view .docx-wrapper > section.docx { padding: 28px 40px !important; }
