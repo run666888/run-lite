@@ -1,0 +1,67 @@
+{
+  "name": "run-lite",
+  "productName": "RUN-LITE",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RUN-LITE：本地优先的 AI Agent 桌面工作台",
+  "author": "run666888",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "runtime": "node runtime/server.mjs",
+    "shell": "npm run dev --prefix shell",
+    "build": "npm run build --prefix shell",
+    "app": "npm start --prefix desktop",
+    "app:dev": "npm run dev --prefix desktop",
+    "setup": "npm install --prefix shell && npm install --prefix desktop",
+    "package": "npm run build && electron-builder --win portable",
+    "package:dir": "npm run build && electron-builder --win dir"
+  },
+  "build": {
+    "appId": "com.runlite.desktop",
+    "productName": "RUN-LITE",
+    "electronVersion": "45.5.0",
+    "electronDist": "desktop/node_modules/electron/dist",
+    "asar": false,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "package.json",
+      "desktop/main.mjs",
+      "desktop/preload.cjs",
+      "desktop/icons/**/*",
+      "runtime/**/*",
+      "shell/dist/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "desktop/icons/icon.ico",
+      "artifactName": "RUN-LITE-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "RUN-LITE-${version}.exe"
+    },
+    "extraResources": [
+      {
+        "from": "shell/dist",
+        "to": "app/shell/dist"
+      },
+      {
+        "from": "desktop/icons",
+        "to": "app/desktop/icons"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron-builder": "^26.18.0"
+  }
+}

@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+shell/node_modules/
+desktop/node_modules/
+
+# 构建产物
+shell/dist/
+release/
+dist/
+
+# 运行时数据（含 API Key、会话、用量、Electron 缓存）
+data/
+
+# 调试 / 临时文件
+.shots/
+*.log
+*.tmp
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.vscode/
+.idea/

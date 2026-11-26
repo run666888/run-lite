@@ -1,0 +1,275 @@
+import { useEffect, useState } from "react";
+import { createDir, listDirs, saveConfig } from "./api";
+import type { Config, DirListing } from "./types";
+
+const KEY = "arca-workspaces";
+
+export function recentWorkspaces() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? "[]") as unknown;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((item): item is string => typeof item === "string").slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+export function rememberWorkspace(target: string) {
+  const next = [target, ...recentWorkspaces().filter((item) => item !== target)].slice(0, 8);
+  localStorage.setItem(KEY, JSON.stringify(next));
+  return next;
+}
+
+export function shortPath(full: string) {
+  const parts = full.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? full;
+}
+
+function crumbs(full: string) {
+  const sep = full.includes("\\") ? "\\" : "/";
+  const parts = full.split(/[\\/]+/).filter(Boolean);
+  const out: { label: string; target: string }[] = [];
+  let acc = sep === "\\" ? "" : "/";
+  parts.forEach((part, index) => {
+    acc = index === 0 ? part : `${acc}${acc.endsWith(sep) ? "" : sep}${part}`;
+    out.push({ label: part, target: acc });
+  });
+  return out;
+}
+
+export function WorkspacePicker({
+  config,
+  onClose,
+  onChanged,
+}: {
+  config: Config;
+  onClose: () => void;
+  onChanged: (config: Config) => void;
+}) {
+  const [target, setTarget] = useState(config.workspace);
+  const [typed, setTyped] = useState(config.workspace);
+  const [listing, setListing] = useState<DirListing | null>(null);
+  const [recent, setRecent] = useState<string[]>(recentWorkspaces);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [folderName, setFolderName] = useState("");
+  const [createBusy, setCreateBusy] = useState(false);
+
+  useEffect(() => {
+    setTyped(config.workspace);
+    setTarget(config.workspace);
+  }, [config.workspace]);
+
+  useEffect(() => {
+    let cancel = false;
+    setError("");
+    void listDirs(target)
+      .then((next) => {
+        if (!cancel) setListing(next);
+      })
+      .catch((error: unknown) => {
+        if (!cancel) {
+          setListing(null);
+          setError(error instanceof Error ? error.message : "打不开这个文件夹");
+        }
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [target]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function choose(destination: string) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await saveConfig({ workspace: destination });
+      setRecent(rememberWorkspace(next.workspace));
+      onChanged(next);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "换不过去");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createFolder() {
+    const name = folderName.trim();
+    if (createBusy) return;
+    if (!name) {
+      setError("先给新文件夹起个名字。");
+      return;
+    }
+    setCreateBusy(true);
+    setError("");
+    try {
+      const made = await createDir(listing?.path ?? target, name);
+      setFolderName("");
+      setCreating(false);
+      setTarget(made.path);
+      setTyped(made.path);
+      await choose(made.path);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "建不了这个文件夹");
+    } finally {
+      setCreateBusy(false);
+    }
+  }
+
+  const trail = crumbs(listing?.path ?? target);
+
+  return (
+    <div className="ws-backdrop" role="presentation" onClick={onClose}>
+      <div className="ws-pop" role="dialog" aria-modal="true" aria-label="选择工作区" onClick={(event) => event.stopPropagation()}>
+        <header>
+          <strong>工作区</strong>
+          <div className="ws-head-acts">
+            <button className="text-button" type="button" onClick={() => setCreating((value) => !value)}>
+              新建文件夹
+            </button>
+            <button className="icon-button" type="button" aria-label="关闭" onClick={onClose}>
+              <CloseIcon />
+            </button>
+          </div>
+        </header>
+
+        {recent.length > 0 && (
+          <div className="ws-recent">
+            {recent.map((item) => (
+              <button key={item} type="button" data-current={item === config.workspace ? "true" : "false"} title={item} onClick={() => setTarget(item)}>
+                {shortPath(item)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="ws-path">
+          <button className="icon-button" type="button" aria-label="上一级" disabled={!listing?.parent} onClick={() => listing?.parent && setTarget(listing.parent)}>
+            <UpIcon />
+          </button>
+          <input
+            value={typed}
+            spellCheck={false}
+            aria-label="工作区路径"
+            onChange={(event) => setTyped(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (typed.trim()) setTarget(typed.trim());
+              }
+            }}
+          />
+        </div>
+
+        {creating && (
+          <div className="ws-create">
+            <input
+              autoFocus
+              value={folderName}
+              spellCheck={false}
+              placeholder="新文件夹名字，建在当前目录"
+              aria-label="新文件夹名字"
+              onChange={(event) => setFolderName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void createFolder();
+                }
+                if (event.key === "Escape") setCreating(false);
+              }}
+            />
+            <button className="primary" type="button" disabled={createBusy} onClick={() => void createFolder()}>
+              {createBusy ? "正在建" : "创建并进入"}
+            </button>
+            <button className="ghost" type="button" onClick={() => setCreating(false)}>
+              取消
+            </button>
+          </div>
+        )}
+
+        <div className="ws-crumbs">
+          {trail.map((part, index) => (
+            <button key={`${part.target}-${index}`} type="button" onClick={() => setTarget(part.target)}>
+              {part.label}
+            </button>
+          ))}
+        </div>
+
+        {listing && listing.roots.length > 1 && (
+          <div className="ws-roots">
+            {listing.roots.map((root) => (
+              <button key={root} type="button" onClick={() => setTarget(root)}>
+                {root.replace(/\\$/, "")}
+              </button>
+            ))}
+            <button type="button" onClick={() => setTarget(listing.home)}>
+              主目录
+            </button>
+          </div>
+        )}
+
+        <div className="ws-list">
+          {error && <p className="banner">{error}</p>}
+          {listing?.entries.map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="ws-row"
+              onClick={() => setTarget(`${listing.path}${listing.path.endsWith("\\") || listing.path.endsWith("/") ? "" : listing.path.includes("\\") ? "\\" : "/"}${name}`)}
+              onDoubleClick={() => void choose(`${listing.path}${listing.path.endsWith("\\") || listing.path.endsWith("/") ? "" : listing.path.includes("\\") ? "\\" : "/"}${name}`)}
+            >
+              <FolderIcon />
+              <span>{name}</span>
+            </button>
+          ))}
+          {listing && listing.entries.length === 0 && !error && <p className="dock-empty">这里没有子文件夹。</p>}
+        </div>
+
+        <footer>
+          <span className="ws-target" title={target}>
+            {target}
+          </span>
+          <button className="ghost" type="button" onClick={onClose}>
+            取消
+          </button>
+          <button className="primary" type="button" disabled={busy || target === config.workspace} onClick={() => void choose(target)}>
+            {busy ? "切换中" : target === config.workspace ? "当前工作区" : "用这个文件夹"}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M3.5 7.5h6l1.6 1.8H20.5v8.2a1.5 1.5 0 0 1-1.5 1.5h-14A1.5 1.5 0 0 1 3.5 17.5Z" />
+    </svg>
+  );
+}
+
+function UpIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M12 19V6M6.5 11.5 12 6l5.5 5.5" />
+    </svg>
+  );
+}
+
+function CloseIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M6 6l12 12M18 6 6 18" />
+    </svg>
+  );
+}
