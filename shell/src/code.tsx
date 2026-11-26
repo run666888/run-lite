@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+import { renderAsync } from "docx-preview";
 import { findFiles, type FoundFile } from "./api";
 import type * as Monaco from "monaco-editor";
 
@@ -31,6 +34,14 @@ export function kindOf(file: string): FileKind {
 
 export function isText(file: OpenFile) {
   return file.kind === "text";
+}
+
+function isMarkdownFile(file: OpenFile) {
+  return file.kind === "text" && /\.(md|markdown|mdx)$/i.test(file.path);
+}
+
+function isDocxFile(file: OpenFile) {
+  return file.kind === "office" && /\.docx$/i.test(file.path);
 }
 
 const KIND_LABEL: Record<FileKind, string> = {
@@ -75,6 +86,11 @@ export function Viewer({
   const [quickQuery, setQuickQuery] = useState("");
   const [quickHits, setQuickHits] = useState<FoundFile[]>([]);
   const [picked, setPicked] = useState(0);
+  const [preview, setPreview] = useState(true);
+
+  useEffect(() => {
+    setPreview(true);
+  }, [active]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -205,12 +221,23 @@ export function Viewer({
           </span>
         ))}
       </div>
-      <PreviewBody file={current} onChange={(text) => onChange(current.path, text)} onSave={() => onSave(current.path)} onOpenExternal={onOpenExternal} />
+      <PreviewBody
+        file={current}
+        preview={preview}
+        onChange={(text) => onChange(current.path, text)}
+        onSave={() => onSave(current.path)}
+        onOpenExternal={onOpenExternal}
+      />
       <div className="code-foot">
         <span className="code-path">{current.kind === "web" ? current.url : current.path}</span>
         <span className="code-kind">{KIND_LABEL[current.kind]}</span>
         {isText(current) ? (
           <>
+            {isMarkdownFile(current) && (
+              <button className="text-button" type="button" onClick={() => setPreview((value) => !value)}>
+                {preview ? "源码" : "预览"}
+              </button>
+            )}
             <span className="code-state" data-dirty={dirty ? "true" : "false"}>
               {dirty ? "有改动" : "已保存"}
             </span>
@@ -241,16 +268,19 @@ export function Viewer({
 
 function PreviewBody({
   file,
+  preview,
   onChange,
   onSave,
   onOpenExternal,
 }: {
   file: OpenFile;
+  preview: boolean;
   onChange: (text: string) => void;
   onSave: () => void;
   onOpenExternal: (file: OpenFile) => void;
 }) {
   if (file.kind === "text") {
+    if (isMarkdownFile(file) && preview) return <MarkdownPreview text={file.text ?? ""} />;
     return <CodeEditor path={file.path} text={file.text ?? ""} onChange={onChange} onSave={onSave} />;
   }
   if (file.kind === "image") {
@@ -277,6 +307,9 @@ function PreviewBody({
   if (file.kind === "pdf" || file.kind === "web") {
     return <iframe className="preview-frame" src={file.url} title={file.path} />;
   }
+  if (isDocxFile(file)) {
+    return <DocxPreview file={file} />;
+  }
   return (
     <div className="preview-fallback">
       <p className="dock-empty">
@@ -287,6 +320,58 @@ function PreviewBody({
       <button className="ghost" type="button" onClick={() => onOpenExternal(file)}>
         用系统程序打开
       </button>
+    </div>
+  );
+}
+
+function MarkdownPreview({ text }: { text: string }) {
+  const html = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: false }) as string, {
+    USE_PROFILES: { html: true },
+  });
+  return (
+    <div className="md-view">
+      <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
+    </div>
+  );
+}
+
+function DocxPreview({ file }: { file: OpenFile }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [state, setState] = useState<"loading" | "done" | "error">("loading");
+
+  useEffect(() => {
+    let dead = false;
+    setState("loading");
+    void (async () => {
+      try {
+        if (!file.url) throw new Error("没有文件地址");
+        const response = await fetch(file.url);
+        if (!response.ok) throw new Error(`读取失败（${response.status}）`);
+        const data = await response.arrayBuffer();
+        if (dead || !host.current) return;
+        await renderAsync(data, host.current, undefined, {
+          className: "docx-body",
+          inWrapper: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          breakPages: true,
+          useBase64URL: true,
+        });
+        if (!dead) setState("done");
+      } catch {
+        if (!dead) setState("error");
+      }
+    })();
+    return () => {
+      dead = true;
+    };
+  }, [file.url]);
+
+  return (
+    <div className="docx-view">
+      {state === "loading" && <p className="docx-note">正在排版文档…</p>}
+      {state === "error" && <p className="docx-note">这个文档暂时打不开。</p>}
+      <div ref={host} className="docx-host" data-state={state} />
     </div>
   );
 }

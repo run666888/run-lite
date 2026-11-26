@@ -30,6 +30,7 @@ const PORTABLE_DATA = path.join(DATA_ROOT, "electron");
 const WORKSPACE_DIR = PACKAGED ? path.join(PORTABLE_DIR, "workspace") : "";
 fs.mkdirSync(PORTABLE_DATA, { recursive: true });
 if (WORKSPACE_DIR) fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
+fs.mkdirSync(path.join(PORTABLE_DATA, "logs"), { recursive: true });
 app.setName("RUN-LITE");
 app.setPath("userData", PORTABLE_DATA);
 app.setPath("logs", path.join(PORTABLE_DATA, "logs"));

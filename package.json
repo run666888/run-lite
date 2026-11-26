@@ -15,7 +15,7 @@
     "app": "npm start --prefix desktop",
     "app:dev": "npm run dev --prefix desktop",
     "setup": "npm install --prefix shell && npm install --prefix desktop",
-    "package": "npm run build && electron-builder --win portable",
+    "package": "npm run build && electron-builder --win nsis",
     "package:dir": "npm run build && electron-builder --win dir"
   },
   "build": {
@@ -38,17 +38,14 @@
     "win": {
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ],
       "icon": "desktop/icons/icon.ico",
-      "artifactName": "RUN-LITE-${version}.exe"
-    },
-    "portable": {
-      "artifactName": "RUN-LITE-${version}.exe"
+      "artifactName": "RUN-LITE-Setup-${version}.${ext}"
     },
     "extraResources": [
       {
@@ -59,7 +56,16 @@
         "from": "desktop/icons",
         "to": "app/desktop/icons"
       }
-    ]
+    ],
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "RUN-LITE",
+      "artifactName": "RUN-LITE-Setup-${version}.${ext}"
+    }
   },
   "devDependencies": {
     "electron-builder": "^26.18.0"

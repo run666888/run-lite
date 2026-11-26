@@ -50,7 +50,7 @@ launch.bat
   - `sessions.json` 会话
   - `usage.json` 用量账本
   - `electron/` Electron 缓存与日志
-- 便携版：exe 同级的 `data/` 目录（不写系统 AppData）
+- 安装版/便携版：可执行文件同级的 `data/` 目录（不写系统 AppData）
 - 设置页里也可以改工作区；会话按工作区归类，新建会话会带当前工作区。
 
 ## 打包 EXE
@@ -60,9 +60,9 @@ npm install
 npm run package
 ```
 
-产物在 `release/RUN-LITE-0.1.0.exe`，是单文件便携版：
+产物在 `release/RUN-LITE-Setup-0.1.0.exe`，是带安装向导的安装包：
 
-- 首次运行会把应用解压到临时目录，数据写在 exe 旁边的 `data/`
+- 安装向导可以选择安装目录（例如 `D:\RUN-LITE`），数据写在安装目录的 `data/`
 - 未做代码签名，Windows 可能提示“未知发布者”，选择“仍要运行”即可
 - 目标机器不需要安装 Node.js
 
@@ -80,3 +80,10 @@ npm run package:dir
 
 - 这是个人向的本地 Agent，不包含云端账号体系。
 - `data/` 与 `release/` 已在 `.gitignore` 中排除，不会把 API Key 或本机会话上传。
+
+## 查看器
+
+- Markdown：默认渲染预览，可切回源码编辑。
+- Word：.docx 直接排版预览，.doc 旧格式交给系统程序。
+- PDF：使用 Electron 内置 PDF 查看器。
+- 图片/视频/音频直接预览；PPTX/XLSX 交给系统程序。
