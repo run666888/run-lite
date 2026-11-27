@@ -1,4 +1,4 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { PanelIcon } from "./icons";
 
 type Bridge = {
@@ -23,6 +23,24 @@ export function TitleBar({
   onLayout: (next: "chat" | "editor") => void;
 }) {
   const [dragging, setDragging] = useState(false);
+  const [trafficOpen, setTrafficOpen] = useState(false);
+  const trafficRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!trafficOpen) return;
+    const closeIfOutside = (event: PointerEvent) => {
+      if (!trafficRef.current?.contains(event.target as Node)) setTrafficOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setTrafficOpen(false);
+    };
+    document.addEventListener("pointerdown", closeIfOutside);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeIfOutside);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [trafficOpen]);
 
   useEffect(() => {
     document.documentElement.dataset.titleDrag = dragging ? "true" : "false";
@@ -50,16 +68,62 @@ export function TitleBar({
   return (
     <header className="titlebar">
       {bridge && (
-        <div className="tb-traffic">
-          <button className="tl tl-close" type="button" aria-label="关闭" title="关闭" onClick={() => bridge.close()}>
-            <span aria-hidden="true">×</span>
+        <div className="tb-traffic" data-open={trafficOpen ? "true" : "false"} ref={trafficRef}>
+          <button
+            className="tb-traffic-toggle"
+            type="button"
+            aria-label="窗口控制"
+            aria-expanded={trafficOpen}
+            title="窗口控制"
+            onClick={() => setTrafficOpen((value) => !value)}
+          >
+            <i className="tb-dot tb-dot-close" aria-hidden="true" />
+            <i className="tb-dot tb-dot-min" aria-hidden="true" />
+            <i className="tb-dot tb-dot-max" aria-hidden="true" />
           </button>
-          <button className="tl tl-min" type="button" aria-label="最小化" title="最小化" onClick={() => bridge.minimize()}>
-            <span aria-hidden="true">−</span>
-          </button>
-          <button className="tl tl-max" type="button" aria-label="最大化" title="最大化 / 还原" onClick={() => bridge.toggle()}>
-            <span aria-hidden="true">＋</span>
-          </button>
+          <div className="tb-traffic-actions" aria-hidden={!trafficOpen}>
+            <button
+              className="tl tl-close"
+              type="button"
+              tabIndex={trafficOpen ? 0 : -1}
+              aria-label="关闭"
+              title="关闭"
+              onClick={() => {
+                setTrafficOpen(false);
+                bridge.close();
+              }}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+            <button
+              className="tl tl-min"
+              type="button"
+              tabIndex={trafficOpen ? 0 : -1}
+              aria-label="最小化"
+              title="最小化"
+              onClick={() => {
+                setTrafficOpen(false);
+                bridge.minimize();
+              }}
+            >
+              <span aria-hidden="true">−</span>
+            </button>
+            <button
+              className="tl tl-max"
+              type="button"
+              tabIndex={trafficOpen ? 0 : -1}
+              aria-label="最大化"
+              title="最大化 / 还原"
+              onClick={() => {
+                setTrafficOpen(false);
+                bridge.toggle();
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 4H4v5M15 20h5v-5M4 4l6 6M20 20l-6-6" />
+              </svg>
+            </button>
+          </div>
         </div>
       )}
       <button className="tb-btn" type="button" aria-label="侧栏" onClick={onToggleSide}>

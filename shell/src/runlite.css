@@ -3618,3 +3618,92 @@ button {
   padding: 0 8px;
   font-size: 12.5px;
 }
+
+/* 窗口控制：默认合成一个「三个点」按钮，点开才展开红黄绿 */
+.titlebar .tb-traffic {
+  width: 86px;
+  height: 30px;
+  padding: 0;
+  border: 0.5px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+  -webkit-app-region: no-drag;
+}
+.titlebar .tb-traffic:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.titlebar .tb-traffic[data-open="true"] {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ink) 14%, transparent);
+}
+.tb-traffic-toggle {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.tb-traffic-toggle .tb-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  corner-shape: round;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.2);
+  transition: transform 140ms ease;
+}
+.tb-traffic-toggle:hover .tb-dot-close { transform: translateY(-1px); }
+.tb-traffic-toggle:hover .tb-dot-min { transform: translateY(-1px); }
+.tb-traffic-toggle:hover .tb-dot-max { transform: translateY(-1px); }
+.tb-dot-close { background: #ff5f57; }
+.tb-dot-min { background: #febc2e; }
+.tb-dot-max { background: #28c840; }
+.tb-traffic-actions {
+  width: 100%;
+  height: 100%;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.tb-traffic[data-open="true"] .tb-traffic-actions { display: flex; }
+.tb-traffic[data-open="true"] .tb-traffic-toggle { display: none; }
+.titlebar .tb-traffic .tl {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.18);
+}
+.titlebar .tb-traffic .tl span {
+  opacity: 1;
+  font-size: 12px;
+  line-height: 1;
+  color: rgba(0, 0, 0, 0.62);
+  transform: none;
+  transition: none;
+}
+.titlebar .tb-traffic .tl-close span { font-size: 13px; }
+.titlebar .tb-traffic .tl svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.62);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.titlebar .tb-traffic .tl:hover { filter: brightness(0.94); }
+.titlebar .tb-traffic .tl:active { filter: brightness(0.84); }
