@@ -1,4 +1,5 @@
 import type {
+  Attachment,
   Config,
   DirListing,
   Effort,
@@ -88,6 +89,39 @@ export async function restoreContext(sessionId: string, blockId: string) {
   });
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as Session;
+}
+
+export async function uploadFile(file: File) {
+  const response = await fetch(`/api/files?name=${encodeURIComponent(file.name || "file")}`, {
+    method: "POST",
+    headers: { "content-type": file.type || "application/octet-stream" },
+    body: file,
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as Attachment;
+}
+
+export type HandoffDocument = {
+  markdown: string;
+  filename: string;
+  chars: number;
+  stats: { messages: number; visible: number; included: number; blocks: number; restored: number; full: boolean };
+};
+
+export async function getHandoff(sessionId: string, full = false) {
+  const response = await fetch(`/api/sessions/${sessionId}/handoff?full=${full ? "1" : "0"}`);
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as HandoffDocument;
+}
+
+export async function handoffSession(sessionId: string, full = false) {
+  const response = await fetch(`/api/sessions/${sessionId}/handoff`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ full }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as Session & { filename: string; chars: number };
 }
 
 export async function listFiles(rel: string) {
@@ -191,12 +225,23 @@ export async function getConfig() {
   return (await response.json()) as Config;
 }
 
+export type ProviderPatch = {
+  id?: string;
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  choices?: string[];
+};
+
 export async function saveConfig(patch: {
   workspace?: string;
   baseUrl?: string;
   model?: string;
   modelChoices?: string[];
   apiKey?: string;
+  providers?: Record<string, ProviderPatch>;
+  activeProvider?: string;
   thinking?: boolean | null;
   contextLimit?: number | null;
   temperature?: number | null;
@@ -218,6 +263,7 @@ export async function saveConfig(patch: {
 }
 
 export async function testModel(patch: {
+  providerId?: string;
   baseUrl?: string;
   model?: string;
   modelChoices?: string[];
@@ -258,12 +304,13 @@ export async function streamMessage(
   mode: Mode,
   onEvent: (event: string, data: Record<string, unknown>) => void,
   signal?: AbortSignal,
+  attachments: string[] = [],
 ) {
   const response = await fetch(`/api/sessions/${sessionId}/messages`, {
     method: "POST",
     signal,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, mode }),
+    body: JSON.stringify({ text, mode, attachments }),
   });
   if (!response.ok || !response.body) throw new Error(await readError(response));
 
@@ -290,7 +337,7 @@ export async function streamMessage(
   }
 }
 
-export async function listModels(patch: { baseUrl?: string; apiKey?: string }) {
+export async function listModels(patch: { providerId?: string; baseUrl?: string; apiKey?: string }) {
   const response = await fetch("/api/models", {
     method: "POST",
     headers: { "content-type": "application/json" },

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { listModels, saveConfig, testModel } from "./api";
 import { ModePane, PluginsPane, SkillsManager, UsagePane } from "./panels";
 import { recentWorkspaces, shortPath } from "./workspace";
-import type { Config, Effort, ModePreset, ModelProfile, SettingsSection, UsageSummary } from "./types";
+import type { Config, Effort, ModePreset, ModelProfile, ProviderConfig, SettingsSection, UsageSummary } from "./types";
 
 const presets = [
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-flash", thinking: true },
@@ -36,6 +36,11 @@ function familyOf(baseUrl: string) {
     return "compatible";
   }
   return "compatible";
+}
+
+function familyLabel(baseUrl: string) {
+  const family = familyOf(baseUrl);
+  return presets.find((item) => item.id === family)?.label ?? "兼容接口";
 }
 
 function familyNote(family: ReturnType<typeof familyOf>, model: string) {
@@ -88,11 +93,14 @@ export function Settings({
   onSavePresets: (presets: ModePreset[], defaultId: string) => Promise<void>;
   onPluginsChanged: () => void;
 }) {
-  const [baseUrl, setBaseUrl] = useState(config.baseUrl);
-  const [model, setModel] = useState(config.model);
-  const [choices, setChoices] = useState<string[]>(config.modelChoices ?? []);
-  const [byProvider, setByProvider] = useState<Record<string, { model: string; choices: string[] }>>(config.providerModels ?? {});
-  const [apiKey, setApiKey] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingNew, setEditingNew] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editModel, setEditModel] = useState("");
+  const [editChoices, setEditChoices] = useState<string[]>([]);
+  const [editKey, setEditKey] = useState("");
+  const [editModels, setEditModels] = useState<string[]>([]);
   const [thinking, setThinking] = useState(config.thinking);
   const [contextLimit, setContextLimit] = useState(config.contextCustom ? String(config.contextLimit) : "");
   const [temperature, setTemperature] = useState(config.temperature == null ? "" : String(config.temperature));
@@ -111,23 +119,23 @@ export function Settings({
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [testing, setTesting] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
   const [pulling, setPulling] = useState(false);
   const [query, setQuery] = useState("");
   const body = useRef<HTMLDivElement>(null);
-  const family = familyOf(baseUrl);
   const recent = recentWorkspaces();
+  const activeProvider = config.activeProvider;
+  const activeProviderInfo = activeProvider ? config.providers?.[activeProvider] : undefined;
+  const family = familyOf(activeProviderInfo?.baseUrl ?? "");
 
   useEffect(() => {
-    setBaseUrl(config.baseUrl);
-    setModel(config.model);
-    setChoices(config.modelChoices ?? []);
-    setByProvider(config.providerModels ?? {});
     setThinking(config.thinking);
     setContextLimit(config.contextCustom ? String(config.contextLimit) : "");
     setTemperature(config.temperature == null ? "" : String(config.temperature));
     setMaxTokens(config.maxTokens == null ? "" : String(config.maxTokens));
     setEffort(config.effort ?? "");
+    setEditingId(null);
+    setEditingNew(false);
+    setEditModels([]);
   }, [config]);
 
   useEffect(() => {
@@ -193,16 +201,11 @@ export function Settings({
 
   function payload() {
     return {
-      baseUrl,
-      model,
-      modelChoices: choices,
-      providerModels: { ...byProvider, [family]: { model, choices } },
       thinking,
       contextLimit: contextLimit.trim() ? Number(contextLimit) : null,
       temperature: temperature.trim() ? Number(temperature) : null,
       maxTokens: maxTokens.trim() ? Number(maxTokens) : null,
       effort: effort || null,
-      ...(apiKey ? { apiKey } : {}),
     };
   }
 
@@ -213,16 +216,99 @@ export function Settings({
     try {
       const next = await saveConfig(payload());
       onChange(next);
-      setBaseUrl(next.baseUrl);
-      setModel(next.model);
-      setChoices(next.modelChoices);
-      setByProvider(next.providerModels ?? {});
       setThinking(next.thinking);
       setContextLimit(next.contextCustom ? String(next.contextLimit) : "");
-      setApiKey("");
       setNote("已写到本机。");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "保存失败");
+    }
+  }
+
+  function providerHasKey(id: string) {
+    return Boolean(config.providers?.[id]?.hasKey);
+  }
+
+  function openProvider(provider: ProviderConfig | null) {
+    setError("");
+    setNote("");
+    setEditModels([]);
+    setEditKey("");
+    if (!provider) {
+      setEditingNew(true);
+      setEditingId(`custom-${Date.now().toString(36)}`);
+      setEditName("新供应商");
+      setEditBaseUrl("https://");
+      setEditModel("");
+      setEditChoices([]);
+      return;
+    }
+    setEditingNew(false);
+    setEditingId(provider.id);
+    setEditName(provider.name || provider.id);
+    setEditBaseUrl(provider.baseUrl);
+    setEditModel(provider.model);
+    setEditChoices(provider.choices ?? []);
+  }
+
+  async function submitProvider(event?: FormEvent) {
+    event?.preventDefault();
+    if (!editingId) return;
+    setError("");
+    setNote("");
+    try {
+      const draft = {
+        id: editingId,
+        name: editName.trim() || editingId,
+        baseUrl: editBaseUrl.trim(),
+        model: editModel.trim(),
+        choices: editChoices,
+        ...(editKey ? { apiKey: editKey } : {}),
+      };
+      const next = await saveConfig({ providers: { ...(config.providers ?? {}), [editingId]: draft } });
+      onChange(next);
+      setEditKey("");
+      setEditingNew(false);
+      setNote("已写到本机。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "保存失败");
+    }
+  }
+
+  async function switchProvider(id: string) {
+    setError("");
+    setNote("");
+    try {
+      onChange(await saveConfig({ activeProvider: id }));
+      setNote("已切换，请求立即按新供应商发出。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "切换失败");
+    }
+  }
+
+  async function deleteProvider(id: string) {
+    setError("");
+    setNote("");
+    try {
+      const rest = { ...(config.providers ?? {}) };
+      delete rest[id];
+      onChange(await saveConfig({ providers: rest }));
+      if (editingId === id) {
+        setEditingId(null);
+        setEditingNew(false);
+      }
+      setNote("已删除。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "删除失败");
+    }
+  }
+
+  async function clearProviderKey(id: string) {
+    setError("");
+    try {
+      onChange(await saveConfig({ providers: { ...(config.providers ?? {}), [id]: { apiKey: "" } } }));
+      setNote("密钥已清除。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "清除失败");
     }
   }
 
@@ -231,8 +317,8 @@ export function Settings({
     setNote("");
     setPulling(true);
     try {
-      const result = await listModels({ baseUrl, ...(apiKey ? { apiKey } : {}) });
-      setModels(result.models);
+      const result = await listModels({ ...(editingId ? { providerId: editingId } : {}), baseUrl: editBaseUrl.trim(), ...(editKey ? { apiKey: editKey } : {}) });
+      setEditModels(result.models);
       if (!result.models.length) setNote("这个接口没有返回模型清单。");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "拉取失败");
@@ -241,28 +327,18 @@ export function Settings({
     }
   }
 
-  async function probe() {
+  async function probe(draft?: { providerId: string; baseUrl?: string; model?: string; apiKey?: string }) {
     setError("");
     setNote("");
     setTesting(true);
     try {
-      const result = await testModel(payload());
+      const result = await testModel(draft ?? { providerId: config.activeProvider });
       const via = result.legacy ? `，由 ${result.legacy} 改送到 ${result.wireModel}` : "";
       setNote(`通了，${result.latencyMs} ms${via}。窗口按 ${result.contextLimit} 估算。${result.sample ? `对方回了「${result.sample}」。` : ""}`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "探测失败");
     } finally {
       setTesting(false);
-    }
-  }
-
-  async function clearKey() {
-    setError("");
-    try {
-      onChange(await saveConfig({ apiKey: "" }));
-      setNote("密钥已清除。");
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "清除失败");
     }
   }
 
@@ -317,8 +393,8 @@ export function Settings({
               <button className="ghost" type="button" disabled={testing} onClick={() => void probe()}>
                 {testing ? "探测中" : "探测"}
               </button>
-              {config.hasKey && (
-                <button className="ghost" type="button" onClick={() => void clearKey()}>
+              {activeProviderInfo?.hasKey && (
+                <button className="ghost" type="button" onClick={() => void clearProviderKey(config.activeProvider)}>
                   清除密钥
                 </button>
               )}
@@ -383,109 +459,149 @@ export function Settings({
           {section === "model" && (
             <section className="panel-section">
               <h2>模型接入</h2>
-              <p>换成任何 OpenAI 兼容的地址也能用；不同的家会用不同的发送方式。</p>
-              <form className="panel form" onSubmit={(event) => void save(event)}>
-                <div className="field">
-                  模型家族
-                  <div className="choices" role="group" aria-label="模型家族">
-                    {presets.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        aria-pressed={family === preset.id}
-                        onClick={() => {
-                          const nextProviders = { ...byProvider, [family]: { model, choices } };
-                          const saved = nextProviders[preset.id];
-                          const nextModel = saved?.model || preset.model;
-                          const nextChoices = saved?.choices?.length ? saved.choices : nextModel ? [nextModel] : [];
-                          setByProvider(nextProviders);
-                          setBaseUrl(preset.baseUrl);
-                          setModel(nextModel);
-                          setChoices(nextChoices);
-                          setThinking(preset.thinking);
-                        }}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
+              <p>每个供应商各存各的地址、模型和密钥，随时切换。请求始终按当前供应商发出的连接走。</p>
+              <div className="panel">
+                <div className="row">
+                  <div>
+                    <strong>供应商</strong>
+                    <p>
+                      当前使用：{activeProviderInfo?.name ?? activeProvider ?? "无"}
+                      {activeProviderInfo && ` · ${familyLabel(activeProviderInfo.baseUrl)}`}
+                    </p>
                   </div>
-                  <small>{familyNote(family, model)}</small>
+                  <button className="ghost" type="button" onClick={() => openProvider(null)}>
+                    添加供应商
+                  </button>
                 </div>
-                <label className="field">
-                  接口地址
-                  <input value={baseUrl} placeholder="https://…/v1" onChange={(event) => setBaseUrl(event.target.value)} spellCheck={false} />
-                </label>
-                <label className="field">
-                  模型
-                  <div className="model-row">
-                    <input value={model} placeholder="拉取，或直接填模型名" onChange={(event) => setModel(event.target.value)} spellCheck={false} />
-                    <button className="ghost" type="button" disabled={pulling} onClick={() => void pull()}>
-                      {pulling ? "拉取中" : "拉取模型"}
-                    </button>
-                  </div>
-                  {models.length > 0 && (
-                    <div className="model-picks">
-                      {models.slice(0, 48).map((id) => (
-                        <button
-                          key={id}
-                          type="button"
-                          aria-pressed={model === id}
-                          onClick={() => {
-                            setModel(id);
-                            setChoices((current) => (current.includes(id) ? current : [id, ...current].slice(0, 40)));
-                          }}
-                        >
-                          {id}
+                {Object.values(config.providers ?? {}).map((provider) => {
+                  const active = provider.id === config.activeProvider;
+                  return (
+                    <div className="row" key={provider.id}>
+                      <div>
+                        <strong>
+                          {provider.name}
+                          {active && <span className="pill on">当前</span>}
+                        </strong>
+                        <p>
+                          {familyLabel(provider.baseUrl)} · {provider.baseUrl || "未填地址"} · {provider.model || "未选模型"} ·{" "}
+                          {provider.hasKey ? "已存密钥" : "无密钥"}
+                        </p>
+                      </div>
+                      <div className="choices">
+                        <button type="button" disabled={active} onClick={() => void switchProvider(provider.id)}>
+                          切换
                         </button>
+                        <button type="button" onClick={() => openProvider(provider)}>
+                          编辑
+                        </button>
+                        <button className="ghost" type="button" disabled={active} onClick={() => void deleteProvider(provider.id)}>
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {editingId && (
+                <form className="panel form" onSubmit={(event) => void submitProvider(event)}>
+                  <div className="field">
+                    <strong>{editingNew ? "新供应商" : `编辑「${editName || editingId}」`}</strong>
+                    <small>保存后会写进本机配置；切换、删除也只影响这台电脑。</small>
+                  </div>
+                  <label className="field">
+                    名称
+                    <input value={editName} placeholder="显示名，例如 DeepSeek 官方" onChange={(event) => setEditName(event.target.value)} />
+                  </label>
+                  <label className="field">
+                    接口地址
+                    <input value={editBaseUrl} placeholder="https://…/v1" onChange={(event) => setEditBaseUrl(event.target.value)} spellCheck={false} />
+                    <small>{familyNote(familyOf(editBaseUrl), editModel)}</small>
+                  </label>
+                  <label className="field">
+                    模型
+                    <div className="model-row">
+                      <input value={editModel} placeholder="拉取，或直接填模型名" onChange={(event) => setEditModel(event.target.value)} spellCheck={false} />
+                      <button className="ghost" type="button" disabled={pulling} onClick={() => void pull()}>
+                        {pulling ? "拉取中" : "拉取模型"}
+                      </button>
+                    </div>
+                    {editModels.length > 0 && (
+                      <div className="model-picks">
+                        {editModels.slice(0, 48).map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            aria-pressed={editModel === id}
+                            onClick={() => {
+                              setEditModel(id);
+                              setEditChoices((current) => (current.includes(id) ? current : [id, ...current].slice(0, 40)));
+                            }}
+                          >
+                            {id}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {editModels.length > 48 && <small>还有 {editModels.length - 48} 个，直接填名字也能用。</small>}
+                  </label>
+                  <div className="my-models">
+                    <div className="my-models-head">
+                      <span>我的模型</span>
+                      <small>{editChoices.length} / 40</small>
+                    </div>
+                    <div className="model-picks">
+                      {editChoices.length === 0 && <small>还没有收藏的模型，拉取后点模型名就会加入。</small>}
+                      {editChoices.map((id) => (
+                        <span key={id} className="model-chip" data-active={editModel === id ? "true" : "false"}>
+                          <button type="button" onClick={() => setEditModel(id)}>
+                            {id}
+                          </button>
+                          <button
+                            type="button"
+                            className="chip-x"
+                            aria-label={`移除 ${id}`}
+                            onClick={() => setEditChoices((current) => current.filter((item) => item !== id))}
+                          >
+                            ×
+                          </button>
+                        </span>
                       ))}
                     </div>
-                  )}
-                  {models.length > 48 && <small>还有 {models.length - 48} 个，直接填名字也能用。</small>}
-                </label>
-                <div className="my-models">
-                  <div className="my-models-head">
-                    <span>我的模型 · {presets.find((item) => item.id === family)?.label ?? "兼容"}</span>
-                    <small>{choices.length} / 40</small>
                   </div>
-                  <div className="model-picks">
-                    {choices.length === 0 && <small>还没有收藏的模型，拉取后点模型名就会加入。</small>}
-                    {choices.map((id) => (
-                      <span key={id} className="model-chip" data-active={model === id ? "true" : "false"}>
-                        <button type="button" onClick={() => setModel(id)}>
-                          {id}
-                        </button>
-                        <button
-                          type="button"
-                          className="chip-x"
-                          aria-label={`移除 ${id}`}
-                          onClick={() => setChoices((current) => current.filter((item) => item !== id))}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
+                  <label className="field">
+                    密钥
+                    <input
+                      type="password"
+                      value={editKey}
+                      placeholder={providerHasKey(editingId) ? "已保存，留空则保持不变" : "sk-…"}
+                      onChange={(event) => setEditKey(event.target.value)}
+                      autoComplete="off"
+                    />
+                    <small>{providerHasKey(editingId) ? "已保存。留空保存不会覆盖它。" : "还没填。不填也能用本机技能，只是没有模型推理。"}</small>
+                  </label>
+                  <div className="form-actions">
+                    <button className="primary" type="submit">
+                      保存
+                    </button>
+                    <button
+                      className="ghost"
+                      type="button"
+                      disabled={testing}
+                      onClick={() => {
+                        if (!editingId) return;
+                        void probe({ providerId: editingId, baseUrl: editBaseUrl.trim(), model: editModel.trim(), ...(editKey ? { apiKey: editKey } : {}) });
+                      }}
+                    >
+                      {testing ? "探测中" : "探测"}
+                    </button>
+                    {providerHasKey(editingId) && (
+                      <button className="ghost" type="button" onClick={() => void clearProviderKey(editingId)}>
+                        清除密钥
+                      </button>
+                    )}
                   </div>
-                </div>
-                <label className="field">
-                  密钥
-                  <input
-                    type="password"
-                    value={apiKey}
-                    placeholder={config.hasKey ? "已保存，留空则保持不变" : "sk-…"}
-                    onChange={(event) => setApiKey(event.target.value)}
-                    autoComplete="off"
-                  />
-                  <small>{config.hasKey ? `已保存，实际请求 ${config.wireModel}。` : "还没填。不填也能用本机技能，只是没有模型推理。"}</small>
-                </label>
-                <div className="form-actions">
-                  <button className="primary" type="submit">
-                    保存
-                  </button>
-                  <button className="ghost" type="button" disabled={testing} onClick={() => void probe()}>
-                    {testing ? "探测中" : "探测"}
-                  </button>
-                </div>
-              </form>
+                </form>
+              )}
             </section>
           )}
 

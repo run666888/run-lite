@@ -549,6 +549,25 @@ body { font-size: 16px; }
 .restored-blocks p { margin: 4px 0; color: var(--muted); font-size: 12px; }
 .restored-blocks b { color: var(--ink); font-weight: 500; }
 
+/* 对话交接：导出成 Markdown，或开一个新会话接住 */
+.handoff-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+.handoff-head strong { display: block; font-family: var(--sans-medium); font-size: 13.5px; font-weight: 400; }
+.handoff-head small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.handoff-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.handoff-actions button { height: 28px; padding: 0 10px; font-size: 12px; }
+.handoff-full { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.handoff-full input { accent-color: var(--accent); }
+.handoff-note { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+
 /* 子智能体编队 */
 .agents-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .agents-head strong { display: block; font-family: var(--sans-medium); font-size: 14px; font-weight: 400; }
@@ -1269,6 +1288,8 @@ html[data-theme] .row strong { font-size: 15.5px; }
   padding: 0;
   border: 0;
   border-radius: 50%;
+  /* 全局 button 用 squircle 曲率，会把 12px 的小圆点画成圆角方块；这三个点保持正圆 */
+  corner-shape: round;
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -3084,3 +3105,516 @@ select option:checked {
 
 /* Word 预览页边距收敛，正文占满阅读区 */
 .docx-view .docx-wrapper > section.docx { padding: 28px 40px !important; }
+
+/* ── 设置面板：每个分区的字号整体放大一档，层级保持不变 ── */
+.settings-page h1 { font-size: 34px !important; }
+.settings-page .settings-head > p {
+  font-size: 15px !important;
+  line-height: 1.65 !important;
+}
+.settings-page .settings-search {
+  padding: 9px 11px !important;
+  border-radius: 10px !important;
+  font-size: 15px !important;
+}
+
+/* 左侧分区栏：文字变大；图标是字形，放大 + 加粗描边，形状不动 */
+.settings-page .subnav > button.subnav-page {
+  grid-template-columns: 24px minmax(0, 1fr) !important;
+  gap: 10px !important;
+  padding: 7px 10px !important;
+}
+.settings-page .subnav-page > i {
+  padding-top: 0 !important;
+  font-size: 20px !important;
+  font-weight: 700 !important;
+  line-height: 1.2 !important;
+  -webkit-text-stroke: 0.4px currentColor;
+}
+.settings-page .subnav > button.subnav-page strong { font-size: 16px !important; }
+.settings-page .subnav > button.subnav-page small {
+  font-size: 12.5px !important;
+  line-height: 1.45 !important;
+}
+.settings-page .subnav-group {
+  font-size: 12.5px !important;
+  letter-spacing: 0.05em;
+}
+.settings-page .subnav-empty { font-size: 13.5px !important; }
+
+/* 保存条 */
+.settings-page .settings-savebar > span { font-size: 13.5px !important; }
+.settings-page .settings-savebar button {
+  height: 32px !important;
+  font-size: 14px !important;
+}
+.settings-page .settings-savebar .primary { font-size: 14px !important; }
+
+/* 正文分区 */
+.settings-page .panel-section h2 { font-size: 21px !important; }
+.settings-page .panel-section > p {
+  max-width: 64em;
+  font-size: 15px !important;
+  line-height: 1.7 !important;
+}
+.settings-page .row strong { font-size: 17px !important; }
+.settings-page .row > div > p,
+.settings-page .file-hint,
+.settings-page .note,
+.settings-page .banner,
+.settings-page .hint {
+  font-size: 15px !important;
+  line-height: 1.65 !important;
+}
+.settings-page .row > button,
+.settings-page .row > .choices button {
+  font-size: 14px !important;
+}
+.settings-page .choices button {
+  padding: 6px 12px;
+  font-size: 14px !important;
+}
+.settings-page .field { font-size: 15px !important; }
+.settings-page .field > span,
+.settings-page .field small { font-size: 13.5px !important; }
+.settings-page .field input,
+.settings-page .field select {
+  height: 34px;
+  font-size: 15px !important;
+}
+.settings-page .field textarea { font-size: 14.5px !important; }
+.settings-page .window-input {
+  width: 150px;
+  height: 32px;
+  font-size: 14px !important;
+}
+.settings-page .choices.effort button {
+  padding: 6px 10px;
+  font-size: 13.5px !important;
+}
+.settings-page .pill { font-size: 13px !important; }
+.settings-page .mono-line { font-size: 13.5px !important; }
+.settings-page .form-actions button { font-size: 14px !important; }
+.settings-page .form-actions .primary { font-size: 14px !important; }
+
+/* 模式预设卡片 */
+.settings-page .preset-card header strong { font-size: 17px !important; }
+.settings-page .preset-card header em { font-size: 12.5px !important; }
+.settings-page .preset-card p { font-size: 14.5px !important; line-height: 1.6 !important; }
+.settings-page .preset-chips span { font-size: 12.5px !important; }
+.settings-page .preset-acts .primary,
+.settings-page .preset-acts .ghost {
+  height: 30px !important;
+  font-size: 13.5px !important;
+}
+.settings-page .preset-add { font-size: 14px !important; }
+.settings-page .preset-add b { font-size: 22px !important; }
+.settings-page .preset-editor-head strong { font-size: 16px !important; }
+
+/* 用量 */
+.settings-page .usage-card small { font-size: 12.5px !important; }
+.settings-page .usage-card b { font-size: 22px !important; }
+.settings-page .usage-card em { font-size: 12.5px !important; }
+.settings-page .usage-insights p { font-size: 13.5px !important; line-height: 1.6 !important; }
+.settings-page .heatmap { font-size: 12.5px; }
+
+/* ── 侧栏会话头：会话 / 新对话 / 工作区 / 搜索，字级统一，收成一条工具行 ── */
+.sessions-block {
+  gap: 8px;
+  padding-top: 12px;
+}
+.sessions-block .sessions-head {
+  gap: 10px;
+  padding: 0 6px;
+}
+.sessions-block .section-label {
+  padding: 0;
+  color: var(--muted);
+  font-family: var(--sans-medium);
+  font-size: 14px !important;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+.sessions-block .sessions-acts {
+  gap: 6px;
+}
+.sess-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border: 0.5px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 13.5px;
+  line-height: 1;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.sess-new i {
+  color: var(--muted);
+  font-size: 14px;
+  font-style: normal;
+  line-height: 1;
+  transition: color 120ms ease;
+}
+.sess-new:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.sess-new:hover i { color: var(--accent); }
+.sess-ws {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0.5px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.sess-ws svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+.sess-ws:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.sess-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  margin: 2px 6px 0;
+  padding: 0 10px;
+  border: 0.5px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.sess-search > .sess-search-icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+.sess-search input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  outline: none;
+}
+.sess-search input::placeholder { color: var(--muted); }
+.sess-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+/* 设置左侧分区栏：窗口变窄时也保持竖排（原先 ≤900px 会摊平成两列流式，字大了更挤） */
+@media (max-width: 900px) {
+  .settings-page .subnav {
+    flex-direction: column;
+    flex-wrap: nowrap;
+  }
+  .settings-page .subnav > button.subnav-page {
+    width: 100%;
+    grid-template-columns: 24px minmax(0, 1fr) !important;
+  }
+}
+
+/* 顶部对话名与运行状态再大一号 */
+.topbar-title strong {
+  font-size: 16px;
+  font-weight: 500;
+}
+.topbar-title .status-line {
+  font-size: 13.5px;
+  gap: 7px;
+}
+.topbar-title .status-line .lamp {
+  width: 8px;
+  height: 8px;
+}
+
+/* 顶部对话名/状态再抬一档 */
+.topbar-title strong { font-size: 17px; }
+.topbar-title .status-line { font-size: 14.5px; }
+.topbar-title .status-line .lamp { width: 8.5px; height: 8.5px; }
+
+/* 模型弹层：按供应商分组 */
+.mp-group { display: flex; flex-direction: column; gap: 2px; }
+.mp-group + .mp-group { margin-top: 4px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); }
+.mp-group-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 7px 2px; font-family: var(--sans); font-size: 10.5px; letter-spacing: .02em; color: var(--muted); }
+.mp-group-head i { font-style: normal; font-size: 10px; color: var(--accent); }
+.mp-empty { padding: 4px 7px; font-size: 11px; color: var(--muted); }
+
+/* 拖动过程中始终保留圆角，避免从最大化还原的一瞬间变直角 */
+html[data-title-drag="true"] .app,
+html[data-title-drag="true"] .app[data-maximized="true"] {
+  border-radius: 30px;
+}
+
+/* 聊天附件：拖进来、粘进来，或点回形针挑文件。 */
+.composer[data-dragging="true"] { outline: 1.5px dashed var(--accent); outline-offset: -3px; }
+.composer .attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 2px 2px;
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 3px 6px 3px 4px;
+  border: 0.5px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-size: 12px;
+}
+.attachment-chip img {
+  width: 26px;
+  height: 26px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex: none;
+}
+.attachment-chip b {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.attachment-chip small { color: var(--muted); flex: none; }
+.attachment-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.attachment-chip button:hover { color: var(--ink); }
+.attachment-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  flex: none;
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.attachment-dot[data-kind="text"] { background: color-mix(in srgb, var(--ink) 38%, transparent); }
+.attachment-dot[data-kind="other"] { background: color-mix(in srgb, var(--ink) 24%, transparent); }
+.composer-bar .hint.attach {
+  font-size: 15px;
+  line-height: 1;
+  padding: 4px 8px;
+}
+.message-files { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.message-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.message-images img {
+  max-width: 220px;
+  max-height: 160px;
+  border-radius: 8px;
+  border: 0.5px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  display: block;
+}
+.message-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  padding: 4px 8px;
+  border: 0.5px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 8px;
+  font-size: 12px;
+  text-decoration: none;
+  color: inherit;
+}
+.message-file b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-file small { color: var(--muted); flex: none; }
+
+/* ── 曲率连续（squircle）的圆角：iOS 风格 corner-shape ── */
+button {
+  corner-shape: squircle;
+}
+
+/* 输入栏下排的说明文字：比正文略大一档，和两侧 32px 按钮同一视平线 */
+.composer-bar { gap: 10px; }
+.composer-bar .hint:not(.attach) {
+  font-size: 13.5px;
+  color: color-mix(in srgb, var(--ink) 60%, transparent);
+  letter-spacing: 0.004em;
+}
+
+/* 发送键也是正圆：圆形不需要曲率连续，否则和加号拼在一起会一圆一「方」 */
+.composer-bar .send {
+  corner-shape: round;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+/* 输入栏加号按钮：做成和发送键同尺寸的圆形，跟输入框的大圆角呼应 */
+.composer-bar .hint.attach {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--accent);
+  color: #fff;
+  font-size: 19px;
+  line-height: 1;
+  font-weight: 400;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.composer-bar .hint.attach:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 84%, #000);
+  color: #fff;
+}
+.composer-bar .hint.attach:disabled { opacity: 0.55; }
+
+/* 设置弹层里的供应商名：加粗、蓝色 */
+.mp-group-head span {
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 11.5px;
+}
+
+/* 会话头字级放大 */
+.sessions-block .section-label { font-size: 15.5px !important; }
+.sess-new { height: 28px; font-size: 15px; padding: 0 11px 0 8px; }
+.sess-new i { font-size: 15px; }
+.sess-ws { width: 28px; height: 28px; }
+
+/* 会话头之上：一格一格的彩虹色带，颜色整体流动 */
+@property --rainbow-hue {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+.sess-rainbow {
+  display: flex;
+  gap: 3px;
+  height: 7px;
+  margin: 2px 6px 8px;
+  animation: sess-rainbow-flow 4.5s linear infinite;
+}
+.sess-rainbow i {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 3px;
+  corner-shape: squircle;
+  background: hsl(calc(var(--rainbow-hue) + var(--i, 0) * 14) 88% 62%);
+}
+@keyframes sess-rainbow-flow {
+  from { --rainbow-hue: 0; }
+  to { --rainbow-hue: 360; }
+}
+
+/* 会话栏顶部：彩虹带原本被三层内边距顶下去（sidebar 16px + 块 margin 4px + 块 padding 12px + 带 margin 2px），
+   收成一行间距，让色带贴近标题栏。 */
+.sidebar:has(.sess-rainbow) { padding-top: 10px; }
+.sessions-block:first-child { margin-top: 0; padding-top: 2px; }
+.sess-rainbow { margin-top: 0; }
+
+/* 统一中断/错误提示条 */
+.warn-bar {
+  position: fixed;
+  top: 46px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(760px, calc(100vw - 48px));
+  z-index: 90;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--amber) 42%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--amber) 10%, var(--panel));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  animation: warn-in 180ms ease-out;
+}
+@keyframes warn-in {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.warn-bar[data-kind="aborted"] { border-color: var(--line); background: var(--panel); }
+.warn-bar[data-kind="auth"], .warn-bar[data-kind="rate"] { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger) 9%, var(--panel)); }
+.warn-ic {
+  flex: none;
+  width: 18px; height: 18px; margin-top: 1px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  background: color-mix(in srgb, var(--amber) 26%, transparent);
+  color: var(--amber);
+  font: 600 12px/1 var(--sans);
+}
+.warn-bar[data-kind="auth"] .warn-ic, .warn-bar[data-kind="rate"] .warn-ic { background: color-mix(in srgb, var(--danger) 22%, transparent); color: var(--danger); }
+.warn-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.warn-copy strong { font: 500 13.5px/1.4 var(--sans); color: var(--ink); }
+.warn-copy span { font-size: 13px; line-height: 1.5; color: var(--muted); }
+.warn-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.warn-actions button { font-size: 12.5px; }
+.warn-actions .primary { height: 28px; padding: 0 12px; border-radius: 7px; background: var(--accent); color: var(--accent-ink); border: 0; }
+.warn-actions .ghost { height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: var(--ink); }
+.warn-close { width: 26px; height: 26px; border: 0; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; border-radius: 6px; }
+.warn-close:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
+.lamp[data-status="interrupted"] { background: var(--amber); }
+
+/* 热更新提示 */
+.notice-bar {
+  position: fixed;
+  bottom: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+  color: var(--ink);
+  font-size: 13px;
+  backdrop-filter: blur(10px);
+}
+.notice-bar i { color: var(--accent); font-style: normal; }
+
+/* 会话行尾的「改名 / 删除」两个小图标：原来按钮 22px、字 12px，太小气；
+   放大到 24px 的点击区、15px 的图形，删除确认态的字仍保持小字号。 */
+.session-acts button {
+  width: 24px;
+  height: 24px;
+  font-size: 15px;
+}
+.session-acts button span { font-size: 15px; line-height: 1; }
+.session-acts button svg { width: 15px; height: 15px; display: block; }
+.session-acts .quiet {
+  width: auto;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}

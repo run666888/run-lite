@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
   answerQuestion,
   createSession,
@@ -7,6 +7,7 @@ import {
   updateSession,
   getConfig,
   getUsage,
+  handoffSession,
   listSessions,
   openExternal,
   patchGoal,
@@ -16,9 +17,10 @@ import {
   restoreContext,
   saveConfig,
   streamMessage,
+  uploadFile,
   writeFile,
 } from "./api";
-import { ArrowIcon, PanelIcon, StopIcon } from "./icons";
+import { ArrowIcon, FolderIcon, PanelIcon, StopIcon } from "./icons";
 import { TitleBar } from "./titlebar";
 import {
   appendText,
@@ -50,6 +52,7 @@ import { shortName, WorkspaceTree } from "./tree";
 import { Viewer, kindOf, type OpenFile } from "./code";
 import { rememberWorkspace, WorkspacePicker } from "./workspace";
 import type {
+  Attachment,
   ChatMessage,
   Config,
   ContextView,
@@ -63,6 +66,7 @@ import type {
   Effort,
   Session,
   SessionStatus,
+  SessionWarning,
   SettingsSection,
   SubagentRun,
   Todo,
@@ -179,6 +183,8 @@ export function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [question, setQuestion] = useState<PendingQuestion | null>(null);
+  const [dismissedWarning, setDismissedWarning] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>(() => {
     const saved = localStorage.getItem("arca-mode");
     return saved === "ask" || saved === "auto" || saved === "approve" ? saved : "approve";
@@ -215,6 +221,10 @@ export function App() {
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState("");
   const [sendError, setSendError] = useState("");
+  const [uploads, setUploads] = useState<Attachment[]>([]);
+  const [attachBusy, setAttachBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [deciding, setDeciding] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [armedDelete, setArmedDelete] = useState<string | null>(null);
@@ -240,7 +250,13 @@ export function App() {
   const [picker, setPicker] = useState(false);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  // 每个会话自己的滚动位置：贴底就记 stick，翻上去就记 top。
+  const scrollStore = useRef<Record<string, { top: number; stick: boolean }>>({});
+  const activeIdRef = useRef<string | null>(null);
+  const quietRef = useRef(false);
+  const switchedRef = useRef<string | null>(null);
   const paintRef = useRef<() => void>(() => {});
   const controllers = useRef<Map<string, AbortController>>(new Map());
   const skipTitle = useRef(false);
@@ -248,11 +264,18 @@ export function App() {
   const turns = useRef<Record<string, { startedAt: number; endedAt: number }>>({});
 
   draftRef.current = draft;
+  activeIdRef.current = activeId;
+  // 换会话那一帧先别记位置，等落位走完再恢复记录。
+  if (switchedRef.current !== activeId) {
+    switchedRef.current = activeId;
+    quietRef.current = true;
+  }
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const agentSessions = sessions.filter((session) => (session.surface ?? "agent") !== "editor");
   const editorSessions = sessions.filter((session) => session.surface === "editor");
   const live = activeId ? getLive(activeId) : undefined;
-  const busy = active?.status === "running" || active?.status === "attention";
+  const busy = Boolean(live) || active?.status === "running" || active?.status === "attention";
+  const warning = active?.lastWarning && active.lastWarning.id !== dismissedWarning ? active.lastWarning : null;
   const turn = activeId ? turns.current[activeId] : undefined;
 
   useEffect(() => {
@@ -270,6 +293,25 @@ export function App() {
     const bridge = (globalThis as { desktop?: { setZoom?: (factor: number) => void } }).desktop;
     bridge?.setZoom?.(1.4 * uiScale);
   }, [uiScale]);
+
+  useEffect(() => {
+    const bridge = (globalThis as { desktop?: { setBusy?: (value: boolean) => void } }).desktop;
+    bridge?.setBusy?.(Boolean(busy));
+  }, [busy]);
+
+  useEffect(() => {
+    const bridge = (globalThis as {
+      desktop?: { onNotice?: (callback: (notice: { message?: string }) => void) => void };
+    }).desktop;
+    if (!bridge?.onNotice) return;
+    let timer = 0;
+    bridge.onNotice((payload) => {
+      setNotice(payload?.message || "应用已更新，正在重载。");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setNotice(null), 5000);
+    });
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("arca-mode", mode);
@@ -479,12 +521,37 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // 切会话：贴过底的落到底，翻上去过的落回原来的位置。
   useEffect(() => {
-    stickRef.current = true;
-    const el = scrollerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    const saved = activeId ? scrollStore.current[activeId] : undefined;
+    const stick = saved ? saved.stick : true;
+    stickRef.current = stick;
+    const apply = () => {
+      const el = scrollerRef.current;
+      if (!el) return;
+      el.scrollTop = stick ? el.scrollHeight : saved ? saved.top : 0;
+    };
+    apply();
+    requestAnimationFrame(() => {
+      apply();
+      requestAnimationFrame(() => {
+        apply();
+        quietRef.current = false;
+      });
+    });
     setEditingTitle(false);
   }, [activeId]);
+
+  // 内容后长高（Markdown、代码块、图片）时再贴一次底，别停在半截。
+  useEffect(() => {
+    const node = columnRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stickRef.current) stickToBottom();
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [page, layout, activeId]);
 
   // 深链：?view=settings | ?dock=plan|files|context|skills|model | ?ws=1 | ?home=1
   // 只用于手测和截图，正常从界面进来时这些参数都不存在。
@@ -526,6 +593,28 @@ export function App() {
     el.scrollTop = el.scrollHeight;
   }
 
+  // 挂载时按上次记录落位：从设置页回来、从欢迎页回来都走这里。
+  const attachScroller = useCallback((node: HTMLDivElement | null) => {
+    scrollerRef.current = node;
+    if (!node) return;
+    const id = activeIdRef.current;
+    const saved = id ? scrollStore.current[id] : undefined;
+    const stick = saved ? saved.stick : true;
+    stickRef.current = stick;
+    const apply = () => {
+      node.scrollTop = stick ? node.scrollHeight : saved ? saved.top : 0;
+    };
+    quietRef.current = true;
+    apply();
+    requestAnimationFrame(() => {
+      apply();
+      requestAnimationFrame(() => {
+        apply();
+        quietRef.current = false;
+      });
+    });
+  }, []);
+
   paintRef.current = stickToBottom;
 
   function replaceSession(session: Session) {
@@ -564,12 +653,16 @@ export function App() {
     setConfig(await saveConfig({ modePresets: list, defaultPreset: defaultId }));
   }
 
-  async function chooseModel(id: string) {
+  async function chooseModel(id: string, providerId?: string) {
     if (!config) return;
+    const target = providerId ? config.providers?.[providerId] : undefined;
     try {
       const next = await saveConfig({
+        ...(providerId && providerId !== config.activeProvider ? { activeProvider: providerId } : {}),
         model: id,
-        modelChoices: Array.from(new Set([id, ...(config.modelChoices ?? [])])).slice(0, 40),
+        modelChoices: Array.from(
+          new Set([id, ...(target?.choices?.length ? target.choices : (config.modelChoices ?? []))]),
+        ).slice(0, 40),
       });
       setConfig(next);
       setModelOpen(false);
@@ -624,6 +717,19 @@ export function App() {
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "没有放回原文");
     }
+  }
+
+  // 对话交接：把当前会话导出成一份 Markdown，直接开一个新会话接住。
+  async function handoffToNewSession(full: boolean) {
+    if (!activeId) return;
+    const created = await handoffSession(activeId, full);
+    setSessions((list) => [created, ...list]);
+    const surface = created.surface === "editor" ? "editor" : "agent";
+    activeBySurface.current[surface] = created.id;
+    if (surface === "editor") setLayout("editor");
+    setActiveId(created.id);
+    setPage("chat");
+    setSendError("");
   }
 
   async function answerCurrent(answer: string) {
@@ -920,16 +1026,53 @@ export function App() {
     clearLive(sessionId);
   }
 
+  function removeUpload(id: string) {
+    setUploads((list) => list.filter((item) => item.id !== id));
+  }
+
+  async function addFiles(list: FileList | File[] | null) {
+    const picked = Array.from(list ?? []).filter(Boolean);
+    if (!picked.length) return;
+    setAttachBusy(true);
+    setSendError("");
+    try {
+      const added: Attachment[] = [];
+      for (const file of picked) {
+        if (!file.size) continue;
+        if (file.size > 40 * 1024 * 1024) {
+          setSendError(`${file.name} 超过 40 MB，没有加上。`);
+          continue;
+        }
+        try {
+          added.push(await uploadFile(file));
+        } catch (error) {
+          setSendError(error instanceof Error ? error.message : `${file.name} 没有加上`);
+        }
+      }
+      if (added.length) setUploads((current) => [...current, ...added].slice(0, 12));
+    } finally {
+      setAttachBusy(false);
+    }
+  }
+
   async function send(text = draft) {
     const content = text.trim();
-    if (!activeId || !content || busy) return;
+    const outgoing = uploads;
+    if (!activeId || (!content && outgoing.length === 0) || busy) return;
     const sessionId = activeId;
     draftStore.current[sessionId] = "";
-    const optimistic: ChatMessage = { id: crypto.randomUUID(), role: "user", content, tools: [] };
+    const optimistic: ChatMessage = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content,
+      tools: [],
+      ...(outgoing.length ? { attachments: outgoing } : {}),
+    };
     const controller = new AbortController();
     // 每个会话各自一条流；切换会话不会动到别人的控制器。
     controllers.current.set(sessionId, controller);
     setDraft("");
+    setUploads([]);
     setSendError("");
     setQuestion(null);
     if (boxRef.current) boxRef.current.style.height = "auto";
@@ -992,6 +1135,20 @@ export function App() {
           } else if (event === "status") {
             const status = data.status as SessionStatus;
             setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, status } : session)));
+          } else if (event === "warning") {
+            const warning = data as unknown as SessionWarning;
+            setSessions((list) =>
+              list.map((session) =>
+                session.id === sessionId
+                  ? {
+                      ...session,
+                      lastWarning: warning,
+                      warnings: [...(session.warnings ?? []), warning].slice(-20),
+                    }
+                  : session,
+              ),
+            );
+            setSendError("");
           } else if (event === "error") {
             setSendError(String(data.message ?? "运行失败"));
           } else if (event === "done") {
@@ -1002,6 +1159,7 @@ export function App() {
           }
         },
         controller.signal,
+        outgoing.map((file) => file.id),
       );
     } catch (error) {
       const aborted = error instanceof DOMException && error.name === "AbortError";
@@ -1014,8 +1172,20 @@ export function App() {
           ),
         );
         setDraft(content);
+        if (outgoing.length) setUploads((list) => [...outgoing, ...list]);
       } else {
         foldLive(sessionId, aborted ? "idle" : "error");
+      }
+      if (aborted) {
+        // 服务端要先处理 SSE 关闭再写中断原因，稍等再拉会话，避免读到旧的 running。
+        window.setTimeout(() => {
+          void listSessions()
+            .then((list) => {
+              const next = list.find((item) => item.id === sessionId);
+              if (next) replaceSession(next);
+            })
+            .catch(() => {});
+        }, 700);
       }
       if (!aborted) setSendError(error instanceof Error ? error.message : "发送失败");
     } finally {
@@ -1151,11 +1321,42 @@ export function App() {
   const composer = (
     <form
       className="composer"
+      data-dragging={dragging ? "true" : "false"}
       onSubmit={(event) => {
         event.preventDefault();
         void send();
       }}
+      onDragOver={(event) => {
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragging(false);
+        void addFiles(event.dataTransfer.files);
+      }}
     >
+      {uploads.length > 0 && (
+        <div className="attachments">
+          {uploads.map((file) => (
+            <span className="attachment-chip" key={file.id}>
+              {file.kind === "image" ? (
+                <img src={file.url} alt={file.name} />
+              ) : (
+                <i className="attachment-dot" data-kind={file.kind} aria-hidden />
+              )}
+              <b title={file.name}>{file.name}</b>
+              <small>{sizeText(file.size)}</small>
+              <button type="button" aria-label={`移除 ${file.name}`} onClick={() => removeUpload(file.id)}>
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <textarea
         ref={boxRef}
         rows={2}
@@ -1166,6 +1367,13 @@ export function App() {
           setDraft(event.target.value);
           grow(event.target);
         }}
+        onPaste={(event) => {
+          const dropped = Array.from(event.clipboardData?.files ?? []);
+          if (dropped.length) {
+            event.preventDefault();
+            void addFiles(dropped);
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
@@ -1174,6 +1382,26 @@ export function App() {
         }}
       />
       <div className="composer-bar">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            void addFiles(event.target.files);
+            event.target.value = "";
+          }}
+        />
+        <button
+          className="hint attach"
+          type="button"
+          disabled={attachBusy}
+          title="添加文件或图片（也可以拖进来，或直接粘贴）"
+          aria-label="添加文件或图片"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          {attachBusy ? "…" : "＋"}
+        </button>
         <div className="mode-wrap" ref={modeWrapRef}>
           <button
             className="hint mode-trigger"
@@ -1244,18 +1472,44 @@ export function App() {
                 </button>
               </div>
               <div className="mp-list">
-                {(config.modelChoices.length ? config.modelChoices : [config.model]).map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className="mp-model"
-                    data-active={id === config.model ? "true" : "false"}
-                    onClick={() => void chooseModel(id)}
-                  >
-                    <span>{id}</span>
-                    {id === config.model && <i>使用中</i>}
-                  </button>
-                ))}
+                {Object.values(config.providers ?? {}).map((provider) => {
+                  const active = provider.id === config.activeProvider;
+                  const list = provider.choices.length ? provider.choices : provider.model ? [provider.model] : [];
+                  return (
+                    <div className="mp-group" key={provider.id}>
+                      <div className="mp-group-head">
+                        <span>{provider.name}</span>
+                        {active && <i>当前</i>}
+                      </div>
+                      {list.length === 0 && <span className="mp-empty">还没有模型</span>}
+                      {list.map((id) => (
+                        <button
+                          key={`${provider.id}:${id}`}
+                          type="button"
+                          className="mp-model"
+                          data-active={active && id === config.model ? "true" : "false"}
+                          onClick={() => void chooseModel(id, provider.id)}
+                        >
+                          <span>{id}</span>
+                          {active && id === config.model && <i>使用中</i>}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
+                {Object.keys(config.providers ?? {}).length === 0 &&
+                  (config.modelChoices.length ? config.modelChoices : [config.model]).map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="mp-model"
+                      data-active={id === config.model ? "true" : "false"}
+                      onClick={() => void chooseModel(id)}
+                    >
+                      <span>{id}</span>
+                      {id === config.model && <i>使用中</i>}
+                    </button>
+                  ))}
               </div>
             </div>
           )}
@@ -1380,6 +1634,65 @@ export function App() {
         layout={layout}
         onLayout={switchLayout}
       />
+      {warning && active ? (
+        <div className="warn-bar" data-kind={warning.kind} role="alert">
+          <i className="warn-ic" aria-hidden>!</i>
+          <div className="warn-copy">
+            <strong>{warningTitle(warning.kind)}</strong>
+            <span>{warning.message}</span>
+          </div>
+          <div className="warn-actions">
+            {warning.kind === "auth" ? (
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setDismissedWarning(warning.id);
+                  setSettingsSection("model");
+                  setPage("settings");
+                }}
+              >
+                去设置
+              </button>
+            ) : null}
+            {warning.kind === "aborted" || warning.kind === "runtime" ? (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setDismissedWarning(warning.id);
+                  void send("继续上次中断的任务，从断点接着做。");
+                }}
+              >
+                继续
+              </button>
+            ) : null}
+            {warning.kind !== "auth" && warning.kind !== "aborted" ? (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  const last = [...active.messages].reverse().find((message) => message.role === "user");
+                  if (!last) return;
+                  setDismissedWarning(warning.id);
+                  void send(last.content);
+                }}
+              >
+                重试
+              </button>
+            ) : null}
+            <button type="button" className="warn-close" aria-label="关闭提醒" onClick={() => setDismissedWarning(warning.id)}>
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {notice ? (
+        <div className="notice-bar" role="status">
+          <i aria-hidden>⟳</i>
+          <span>{notice}</span>
+        </div>
+      ) : null}
       <div className="work">
         <div className="grip" data-grip="left" role="separator" aria-label="调整侧栏宽度" onPointerDown={(event) => dragGrip(event, "left")} />
         <div className="grip" data-grip="right" role="separator" aria-label="调整工作台宽度" onPointerDown={(event) => dragGrip(event, "right")} />
@@ -1441,30 +1754,41 @@ export function App() {
             </div>
           ) : (
           <div className="sessions-block">
+            <div className="sess-rainbow" aria-hidden="true">
+              {Array.from({ length: 26 }, (_, index) => (
+                <i key={index} style={{ "--i": index } as CSSProperties} />
+              ))}
+            </div>
             <div className="sessions-head">
               <span className="section-label">会话</span>
               <div className="sessions-acts">
-                <button className="text-button" type="button" onClick={() => void create()}>
-                  新对话
+                <button className="sess-new" type="button" onClick={() => void create()}>
+                  <i aria-hidden>＋</i>
+                  <span>新对话</span>
                 </button>
                 <button
-                  className="text-button plus"
+                  className="sess-ws"
                   type="button"
                   title="新建工作区"
                   aria-label="新建工作区"
                   onClick={() => setPicker(true)}
                 >
-                  ＋
+                  <FolderIcon />
                 </button>
               </div>
             </div>
-            <input
-              className="search compact"
-              value={query}
-              placeholder="搜索会话"
-              aria-label="搜索会话"
-              onChange={(event) => setQuery(event.target.value)}
-            />
+            <label className="sess-search">
+              <svg className="sess-search-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M10.3 10.3 13.3 13.3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              <input
+                value={query}
+                placeholder="搜索会话"
+                aria-label="搜索会话"
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
             <div className="session-scroll mini">
               {groupSessions(filtered).map((group) => (
                 <section className="ws-group" key={group.workspace || "none"}>
@@ -1547,7 +1871,10 @@ export function App() {
                       {renaming !== session.id && (
                         <span className="session-acts">
                           <button type="button" aria-label="重命名会话" title="重命名" onClick={() => startRename(session)}>
-                            <span aria-hidden="true">✎</span>
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M11.2 2.4 13.6 4.8 5.3 13.1 2.3 13.7l.6-3z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+                              <path d="M9.8 3.8 12.2 6.2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                            </svg>
                           </button>
                           <button
                             type="button"
@@ -1557,7 +1884,13 @@ export function App() {
                             aria-label={armedDelete === session.id ? "确认删除" : "删除会话"}
                             onClick={() => void remove(session)}
                           >
-                            {armedDelete === session.id ? "删除" : "×"}
+                            {armedDelete === session.id ? (
+                              "删除"
+                            ) : (
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                              </svg>
+                            )}
                           </button>
                         </span>
                       )}
@@ -1642,13 +1975,17 @@ export function App() {
 
               <div
                 className="thread"
-                ref={scrollerRef}
+                ref={attachScroller}
                 onScroll={(event) => {
                   const el = event.currentTarget;
-                  stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+                  const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+                  stickRef.current = atBottom;
+                  if (!quietRef.current && activeIdRef.current) {
+                    scrollStore.current[activeIdRef.current] = { top: el.scrollTop, stick: atBottom };
+                  }
                 }}
               >
-                <div className="column">
+                <div className="column" ref={columnRef}>
                   {bootError && <p className="banner">{bootError}</p>}
                   {booting && <p className="boot-line">正在打开</p>}
                   {home && (
@@ -1680,6 +2017,9 @@ export function App() {
                         <>
                           {message.role === "assistant" && message.content ? <Markdown text={message.content} /> : null}
                           {message.role === "user" && message.content ? <p className="prose">{message.content}</p> : null}
+                          {message.role === "user" && message.attachments?.length ? (
+                            <MessageFiles files={message.attachments} />
+                          ) : null}
                         </>
                       )}
                       {message.role === "assistant" && !message.shadowed && touchedFiles(message.tools).length > 0 && (
@@ -1812,7 +2152,13 @@ export function App() {
                       <p className="dock-empty">正在打开工作区</p>
                     )
                   ) : dock === "context" ? (
-                    <ContextPane view={active?.context} messages={active?.messages ?? []} onRestore={(id) => void restoreBlock(id)} />
+                    <ContextPane
+                      view={active?.context}
+                      messages={active?.messages ?? []}
+                      sessionId={active?.id ?? ""}
+                      onRestore={(id) => void restoreBlock(id)}
+                      onHandoff={(full) => handoffToNewSession(full)}
+                    />
                   ) : dock === "skills" ? (
                     config ? (
                       <SkillsPane config={config} onChange={setConfig} />
@@ -2108,13 +2454,56 @@ function touchedFiles(tools: ChatMessage["tools"]) {
   ];
 }
 
+function warningTitle(kind: SessionWarning["kind"]) {
+  if (kind === "auth") return "密钥或权限有问题";
+  if (kind === "rate") return "被限流了";
+  if (kind === "network") return "网络连接失败";
+  if (kind === "timeout") return "等待超时";
+  if (kind === "aborted") return "任务已停止";
+  if (kind === "runtime") return "上次任务被中断";
+  if (kind === "tool") return "工具执行失败";
+  return "模型调用失败";
+}
+
 function statusText(status?: SessionStatus) {
   if (status === "running") return "进行中";
   if (status === "attention") return "等待批准";
   if (status === "error") return "出错了";
+  if (status === "interrupted") return "已中断";
   return "空闲";
 }
 
 function StatusLamp({ status }: { status?: SessionStatus }) {
   return <i className="lamp" data-status={status ?? "idle"} aria-hidden />;
+}
+
+function sizeText(size: number) {
+  if (size >= 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`;
+  if (size >= 1024) return `${Math.round(size / 1024)} KB`;
+  return `${size} B`;
+}
+
+function MessageFiles({ files }: { files: Attachment[] }) {
+  const images = files.filter((file) => file.kind === "image");
+  const others = files.filter((file) => file.kind !== "image");
+  return (
+    <div className="message-files">
+      {images.length > 0 && (
+        <div className="message-images">
+          {images.map((file) => (
+            <a key={file.id} href={file.url} target="_blank" rel="noreferrer" title={file.name}>
+              <img src={file.url} alt={file.name} />
+            </a>
+          ))}
+        </div>
+      )}
+      {others.map((file) => (
+        <a key={file.id} className="message-file" href={`${file.url}?download=1`} target="_blank" rel="noreferrer">
+          <i className="attachment-dot" data-kind={file.kind} aria-hidden />
+          <b title={file.name}>{file.name}</b>
+          <small>{sizeText(file.size)}</small>
+        </a>
+      ))}
+    </div>
+  );
 }

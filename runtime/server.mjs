@@ -6,7 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { listTree, localIntent, resolveInside, tools as fileTools } from "./tools.mjs";
-import { contextIntent, contextTools, ensureSurface, projectMessages, restoreBlock, stamp } from "./context.mjs";
+import { contextIntent, contextTools, ensureSurface, exportHandoff, projectMessages, restoreBlock, stamp } from "./context.mjs";
 import { UsageStore } from "./usage.mjs";
 import { fetchModels, modelTuning, probeModel, providerProfile, streamChat } from "./providers.mjs";
 import { webTools } from "./web.mjs";
@@ -208,6 +208,26 @@ const DIST = path.join(ROOT, "shell", "dist");
 
 // 本地插件：data/plugins/<目录>/plugin.json + ESM 入口。加载失败只禁用该插件，不拖垮服务。
 const PLUGIN_ROOT = path.join(DATA, "plugins");
+
+// 聊天附件：原文件放在 data/files，会话里只记元信息，请求模型时再读盘。
+const FILE_ROOT = path.join(DATA, "files");
+fs.mkdirSync(FILE_ROOT, { recursive: true });
+const FILE_INDEX_PATH = path.join(FILE_ROOT, "index.json");
+const FILE_LIMIT = 40 * 1024 * 1024;
+const TEXT_EXT = new Set([
+  ".txt", ".md", ".markdown", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".csv", ".tsv",
+  ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rb", ".go", ".rs", ".java", ".kt", ".swift",
+  ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".sh", ".bat", ".ps1", ".sql", ".html", ".htm", ".css",
+  ".scss", ".less", ".xml", ".svg", ".log", ".env", ".gitignore", ".vue", ".svelte", ".lua", ".r",
+]);
+const IMAGE_EXT = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+  ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon",
+  ".avif": "image/avif",
+};
+const fileIndex = loadJson(FILE_INDEX_PATH, {});
+const attachmentCache = new Map();
+
 const pluginState = { plugins: [] };
 async function refreshPlugins() {
   const loaded = await loadPlugins(PLUGIN_ROOT);
@@ -401,7 +421,7 @@ function normalizePresets(raw) {
         ? Math.round(item.temperature * 100) / 100
         : null;
     const maxTokens =
-      Number.isInteger(item.maxTokens) && item.maxTokens >= 256 && item.maxTokens <= 64_000 ? item.maxTokens : null;
+      Number.isInteger(item.maxTokens) && item.maxTokens >= 256 && item.maxTokens <= 384_000 ? item.maxTokens : null;
     const effort = EFFORTS.includes(item.effort) ? item.effort : null;
     presets.push({
       id,
@@ -422,6 +442,13 @@ function normalizePresets(raw) {
 const PROVIDER_KEYS = ["deepseek", "openai", "anthropic", "opencode", "compatible"];
 // 网关模型里 “关思考” 只能靠 reasoning_effort:"none"，"max" 是更深的思考档。
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
+const PROVIDER_NAMES = { deepseek: "DeepSeek", openai: "GPT", anthropic: "Claude", opencode: "OpenCode Go", compatible: "兼容接口" };
+const PROVIDER_PRESET_URLS = {
+  deepseek: "https://api.deepseek.com",
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
+  opencode: "https://opencode.ai/inference/go/openai/v1",
+};
 
 const rawConfig = loadJson(CONFIG_PATH, {});
 config = normalizeConfig(rawConfig);
@@ -435,8 +462,13 @@ const sessions = Array.isArray(loadedSessions) ? loadedSessions : [];
 for (const session of sessions) {
   if (typeof session.workspace !== "string" || !session.workspace.trim()) session.workspace = config.workspace;
   session.surface = session.surface === "editor" ? "editor" : "agent";
-  if (session.status === "running" || session.status === "attention") session.status = "idle";
   if (!Array.isArray(session.subagents)) session.subagents = [];
+  if (session.status === "running" || session.status === "attention") {
+    session.status = "interrupted";
+    noteWarning(session, "runtime", "上次任务没有跑完（应用退出、崩溃或被重启）。可以点「继续」接着做。", {
+      recoverable: true,
+    });
+  }
   if (!Array.isArray(session.todos)) session.todos = [];
   delete session.pendingQuestion;
   for (const agent of session.subagents) {
@@ -512,6 +544,84 @@ function providerKeyOf(baseUrl) {
   return "compatible";
 }
 
+// 多个供应商各自保存地址、密钥和模型；顶层 baseUrl/model/apiKey 始终是最新一次切换后
+// 物化出来的「当前连接」，请求路径和旧字段都不用跟着改。
+function normalizeProviders(raw, fallback) {
+  const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  const out = {};
+  if (source) {
+    for (const [key, item] of Object.entries(source)) {
+      if (!item || typeof item !== "object") continue;
+      const baseUrl = String(item.baseUrl ?? "").trim();
+      if (!/^https?:\/\//i.test(baseUrl)) continue;
+      const id = String(item.id ?? key).trim().slice(0, 40) || `custom-${Object.keys(out).length + 1}`;
+      if (out[id]) continue;
+      const model = String(item.model ?? "").trim().slice(0, 120);
+      out[id] = {
+        id,
+        name: String(item.name ?? "").trim().slice(0, 40) || PROVIDER_NAMES[providerKeyOf(baseUrl)] || "供应商",
+        baseUrl,
+        apiKey: typeof item.apiKey === "string" ? item.apiKey : "",
+        model,
+        choices: normalizeModelChoices(item.choices, model),
+      };
+      if (Object.keys(out).length >= 20) break;
+    }
+  }
+  if (Object.keys(out).length) return out;
+
+  // 迁移旧配置：过去只有一份连接和按家族的模型清单，把它们拆成供应商。
+  const activeKey = providerKeyOf(fallback.baseUrl);
+  const pm = fallback.providerModels && typeof fallback.providerModels === "object" ? fallback.providerModels : {};
+  for (const key of PROVIDER_KEYS) {
+    const saved = pm[key];
+    if (!saved || typeof saved !== "object") continue;
+    const baseUrl = key === activeKey ? fallback.baseUrl : PROVIDER_PRESET_URLS[key] ?? "";
+    if (!baseUrl) continue; // 没有地址的老条目（多半是自定义兼容接口）没法还原，留给用户重填
+    out[key] = {
+      id: key,
+      name: PROVIDER_NAMES[key] ?? key,
+      baseUrl,
+      apiKey: key === activeKey ? String(fallback.apiKey ?? "") : "",
+      model: String(saved.model ?? fallback.model ?? "").trim().slice(0, 120),
+      choices: normalizeModelChoices(saved.choices, saved.model),
+    };
+  }
+  if (!Object.keys(out).length) {
+    out[activeKey] = {
+      id: activeKey,
+      name: PROVIDER_NAMES[activeKey] ?? "供应商",
+      baseUrl: fallback.baseUrl,
+      apiKey: String(fallback.apiKey ?? ""),
+      model: String(fallback.model ?? "").trim().slice(0, 120),
+      choices: normalizeModelChoices(fallback.modelChoices, fallback.model),
+    };
+  }
+  return out;
+}
+
+function providerModelsOf(providers) {
+  const out = {};
+  for (const [id, provider] of Object.entries(providers)) {
+    out[id] = { model: provider.model, choices: normalizeModelChoices(provider.choices, provider.model) };
+  }
+  return out;
+}
+
+// 把当前供应商物化回顶层字段：请求、界面和旧字段都只认这一套。
+function applyActiveProvider(target, providers, activeProvider) {
+  const active = providers[activeProvider] ?? Object.values(providers)[0];
+  target.providers = providers;
+  target.activeProvider = active?.id ?? String(activeProvider ?? "");
+  if (!active) return target;
+  target.baseUrl = active.baseUrl;
+  target.apiKey = active.apiKey ?? "";
+  if (active.model) target.model = active.model;
+  target.modelChoices = normalizeModelChoices(active.choices, target.model);
+  target.providerModels = providerModelsOf(providers);
+  return target;
+}
+
 function normalizeProviderModels(raw, key, model, choices) {
   const source = raw && typeof raw === "object" ? raw : {};
   const out = {};
@@ -548,7 +658,7 @@ function normalizeModelProfiles(value) {
     if (raw.maxTokens === null) item.maxTokens = null;
     else if (raw.maxTokens !== undefined && raw.maxTokens !== "" && Number.isFinite(Number(raw.maxTokens))) {
       const tokens = Math.round(Number(raw.maxTokens));
-      if (tokens >= 256 && tokens <= 64_000) item.maxTokens = tokens;
+      if (tokens >= 256 && tokens <= 384_000) item.maxTokens = tokens;
     }
     if (raw.contextLimit === null) item.contextLimit = null;
     else if (raw.contextLimit !== undefined && raw.contextLimit !== "" && validWindow(raw.contextLimit)) {
@@ -583,20 +693,34 @@ function normalizeConfig(raw) {
   const baseUrl =
     typeof source.baseUrl === "string" && source.baseUrl.trim() ? source.baseUrl.trim() : "https://api.deepseek.com";
   const modelChoices = normalizeModelChoices(source.modelChoices, model);
-  return {
+  const apiKey = typeof source.apiKey === "string" ? source.apiKey : "";
+  const providers = normalizeProviders(source.providers, {
+    baseUrl,
+    model,
+    apiKey,
+    modelChoices,
+    providerModels: normalizeProviderModels(source.providerModels, providerKeyOf(baseUrl), model, modelChoices),
+  });
+  const sourceKey = providerKeyOf(baseUrl);
+  const activeProvider =
+    (typeof source.activeProvider === "string" && providers[source.activeProvider] ? source.activeProvider : "") ||
+    (providers[sourceKey] ? sourceKey : Object.keys(providers)[0]);
+  const out = {
     workspace: typeof source.workspace === "string" && source.workspace.trim() ? source.workspace.trim() : defaultWorkspace,
     baseUrl,
     model,
     modelChoices,
-    providerModels: normalizeProviderModels(source.providerModels, providerKeyOf(baseUrl), model, modelChoices),
-    apiKey: typeof source.apiKey === "string" ? source.apiKey : "",
+    providerModels: {},
+    providers,
+    activeProvider,
+    apiKey,
     thinking: typeof source.thinking === "boolean" ? source.thinking : null,
     temperature:
       typeof source.temperature === "number" && source.temperature >= 0 && source.temperature <= 2
         ? source.temperature
         : null,
     maxTokens:
-      Number.isInteger(source.maxTokens) && source.maxTokens >= 256 && source.maxTokens <= 64_000
+      Number.isInteger(source.maxTokens) && source.maxTokens >= 256 && source.maxTokens <= 384_000
         ? source.maxTokens
         : null,
     effort: EFFORTS.includes(source.effort) ? source.effort : null,
@@ -609,6 +733,7 @@ function normalizeConfig(raw) {
       ? source.defaultPreset
       : modePresets.find((preset) => preset.mode === "approve")?.id ?? modePresets[0].id,
   };
+  return applyActiveProvider(out, providers, activeProvider);
 }
 
 function writeJson(file, value) {
@@ -654,6 +779,20 @@ function publicConfig() {
     model: config.model,
     modelChoices: config.modelChoices,
     providerModels: config.providerModels,
+    providers: Object.fromEntries(
+      Object.values(config.providers ?? {}).map((provider) => [
+        provider.id,
+        {
+          id: provider.id,
+          name: provider.name,
+          baseUrl: provider.baseUrl,
+          hasKey: Boolean(provider.apiKey),
+          model: provider.model,
+          choices: provider.choices,
+        },
+      ]),
+    ),
+    activeProvider: config.activeProvider,
     modelTuning: modelTuning(config),
     hasKey: Boolean(config.apiKey),
     provider: profile.id,
@@ -685,6 +824,41 @@ function publicConfig() {
   };
 }
 
+function noteWarning(session, kind, message, extra = {}) {
+  const warning = {
+    id: randomUUID(),
+    kind,
+    message,
+    at: Date.now(),
+    recoverable: extra.recoverable !== false,
+    ...extra,
+  };
+  session.lastWarning = warning;
+  session.warnings = [...(Array.isArray(session.warnings) ? session.warnings : []), warning].slice(-20);
+  return warning;
+}
+
+function classifyError(error) {
+  const raw = error instanceof Error ? error.message : String(error ?? "运行失败");
+  const text = raw.toLowerCase();
+  if (/401|403|unauthorized|invalid api key|incorrect api key|密钥|api key/.test(text)) {
+    return { kind: "auth", message: "模型接口没有接受密钥。请到「设置 → 模型接入」检查 Key 是否有效、是否过期。", detail: raw };
+  }
+  if (/429|rate limit|too many requests/.test(text)) {
+    return { kind: "rate", message: "请求太频繁，被模型接口限流了。等一会儿再试。", detail: raw };
+  }
+  if (/timeout|timed out|超时|etimedout/.test(text)) {
+    return { kind: "timeout", message: "等待模型超时，任务被中断。可以重试，或把长任务拆小。", detail: raw };
+  }
+  if (/fetch failed|econn|enotfound|network|连不上|连接|无法连接|网络/.test(text)) {
+    return { kind: "network", message: "连不上模型接口（网络或代理问题）。检查网络后重试。", detail: raw };
+  }
+  if (/abort/.test(text)) {
+    return { kind: "aborted", message: "任务已停止。", detail: raw };
+  }
+  return { kind: "model", message: `模型调用失败：${raw}`, detail: raw };
+}
+
 function publicSession(session) {
   return {
     id: session.id,
@@ -700,10 +874,12 @@ function publicSession(session) {
     subagents: session.subagents ?? [],
     todos: session.todos ?? [],
     lastUsage: session.lastUsage ?? null,
+    warnings: Array.isArray(session.warnings) ? session.warnings.slice(-20) : [],
+    lastWarning: session.lastWarning ?? null,
   };
 }
 
-// ---- 目标：跟着用户最新的输入自动改，模型或用户手动改过就锁定，直到再打开自动 ----
+// ---- 目标：跟随最新输入更新当前目标，但避免把每条输入都记成历史 ----
 
 function blankGoal(objective) {
   const now = Date.now();
@@ -727,12 +903,12 @@ function pushGoalHistory(goal, kind, text) {
 }
 
 function noteGoal(session, text) {
-  if (!session.goal || session.goal.status === "done") session.goal = blankGoal(text);
-  else if (!session.goal.manual && session.goal.objective !== text) {
+  if (!session.goal || session.goal.status === "done") {
+    session.goal = blankGoal(text);
+  } else if (!session.goal.manual && session.goal.objective !== text) {
     session.goal.objective = text;
     session.goal.revision = (session.goal.revision || 0) + 1;
     session.goal.updatedAt = Date.now();
-    pushGoalHistory(session.goal, "update", text);
   }
   return session.goal ?? null;
 }
@@ -866,6 +1042,146 @@ function sendFile(res, file, status = 200) {
   fs.createReadStream(file).pipe(res);
 }
 
+// ---- 聊天附件：上传、读取、把附件内容展开给模型 ----
+
+function readRaw(req, limit = FILE_LIMIT) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error(`文件超过 ${Math.round(limit / 1024 / 1024)} MB。`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function safeFileName(name) {
+  const base = path
+    .basename(String(name || "file"))
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+    .trim();
+  return (base || "file").slice(-120);
+}
+
+function mimeOf(name, given) {
+  const ext = path.extname(name).toLowerCase();
+  const type = String(given || "").split(";")[0].trim();
+  if (type && type !== "application/octet-stream") return type;
+  if (IMAGE_EXT[ext]) return IMAGE_EXT[ext];
+  if (TEXT_EXT.has(ext)) return "text/plain";
+  return "application/octet-stream";
+}
+
+function kindOf(name, mime) {
+  const ext = path.extname(name).toLowerCase();
+  if (String(mime ?? "").startsWith("image/") || IMAGE_EXT[ext]) return "image";
+  if (TEXT_EXT.has(ext) || String(mime ?? "").startsWith("text/") || /json|xml|csv/.test(String(mime ?? ""))) {
+    return "text";
+  }
+  return "other";
+}
+
+function saveAttachment(name, mime, buffer) {
+  const safe = safeFileName(name);
+  const ext = path.extname(safe).toLowerCase().slice(0, 12);
+  const id = randomUUID();
+  const target = path.join(FILE_ROOT, `${id}${ext}`);
+  fs.writeFileSync(target, buffer);
+  const entry = {
+    id,
+    name: safe,
+    mime: mimeOf(safe, mime),
+    size: buffer.length,
+    kind: kindOf(safe, mime),
+    file: target,
+    at: Date.now(),
+  };
+  fileIndex[id] = entry;
+  writeJson(FILE_INDEX_PATH, fileIndex);
+  return entry;
+}
+
+function attachmentMeta(entry) {
+  return {
+    id: entry.id,
+    name: entry.name,
+    mime: entry.mime,
+    size: entry.size,
+    kind: entry.kind,
+    url: `/api/files/${entry.id}`,
+  };
+}
+
+const TEXT_ATTACHMENT_CAP = 200_000;
+
+// 图片走 data URL、文本直接进正文、其他只给路径说明；读一次就缓存，避免每轮重复读盘。
+function loadAttachment(entry) {
+  const cached = attachmentCache.get(entry.id);
+  if (cached) return cached;
+  if (!entry.file || !fs.existsSync(entry.file)) return null;
+  const raw = fs.readFileSync(entry.file);
+  const base = { name: entry.name, mime: entry.mime, kind: entry.kind, size: entry.size };
+  let value;
+  if (entry.kind === "image" && raw.length <= 8 * 1024 * 1024) {
+    const data = raw.toString("base64");
+    value = { ...base, data, url: `data:${entry.mime};base64,${data}` };
+  } else if (entry.kind === "text") {
+    const text = raw.toString("utf8");
+    value = {
+      ...base,
+      text:
+        text.length > TEXT_ATTACHMENT_CAP
+          ? `${text.slice(0, TEXT_ATTACHMENT_CAP)}\n\n（其余 ${text.length - TEXT_ATTACHMENT_CAP} 字省略。）`
+          : text,
+    };
+  } else {
+    value = {
+      ...base,
+      note: `【附件：${entry.name}（${entry.mime || "未知类型"}，${Math.max(1, Math.round(entry.size / 1024))} KB）】这类文件不能直接读成文字，需要时用工具按路径读：${entry.file}`,
+    };
+  }
+  attachmentCache.set(entry.id, value);
+  return value;
+}
+
+// 把消息上的 attachments 元信息展开成模型编码用的 files。
+function withAttachmentContent(messages) {
+  return messages.map((message) => {
+    if (!Array.isArray(message.attachments) || !message.attachments.length) return message;
+    const files = message.attachments
+      .map((meta) => {
+        const entry = fileIndex[meta?.id];
+        return entry ? loadAttachment(entry) : null;
+      })
+      .filter(Boolean);
+    if (!files.length) return message;
+    return { ...message, files };
+  });
+}
+
+function sendAttachment(res, entry, download) {
+  if (!entry || !fs.existsSync(entry.file)) {
+    sendJson(res, 404, { error: "这个附件不在了。" });
+    return;
+  }
+  const suffix = download ? `; filename*=UTF-8''${encodeURIComponent(entry.name)}` : "";
+  res.writeHead(200, {
+    "content-type": entry.mime || "application/octet-stream",
+    "content-length": fs.statSync(entry.file).size,
+    "cache-control": "private, max-age=86400",
+    "access-control-allow-origin": "*",
+    ...(download ? { "content-disposition": `attachment${suffix}` } : {}),
+  });
+  fs.createReadStream(entry.file).pipe(res);
+}
+
 // 打包后的前端就放在 shell/dist，Electron 窗口直接从这里加载，不再需要 vite。
 function serveStatic(res, pathname, method) {
   if (method !== "GET" && method !== "HEAD") return false;
@@ -932,8 +1248,8 @@ function clipModel(text) {
   return String(text ?? "");
 }
 
-async function streamModel(messages, send, _isAborted, signal, toolDefs, sendThink, sessionId = "") {
-  return streamChat({ config, messages, tools: toolDefs, send, sendThink, signal, sessionId });
+async function streamModel(messages, send, _isAborted, signal, toolDefs, sendThink, sessionId = "", overrides = null) {
+  return streamChat({ config: overrides ? { ...config, ...overrides } : config, messages, tools: toolDefs, send, sendThink, signal, sessionId });
 }
 
 function toolFile(toolId, args, workspace = config.workspace) {
@@ -1114,6 +1430,9 @@ async function runModel(session, assistant, plan, emit, isAborted, signal, mode,
   }
   let history = packed.messages;
   let hitLimit = false;
+  // 输出额度被思考吃干净时，换一条不思考的通道补一次，并留下可见说明。
+  let quietRetried = false;
+  let cutNote = "";
 
   const sendThink = (chunk) => {
     if (isAborted()) return;
@@ -1121,19 +1440,47 @@ async function runModel(session, assistant, plan, emit, isAborted, signal, mode,
     emit("think", { text: chunk });
   };
 
+  const truncated = (result) => result.finish === "length" || result.finish === "max_tokens";
+
   const maxRounds = 12;
   for (let round = 0; round < maxRounds; round += 1) {
     if (isAborted()) return "aborted";
     const reply = plan.find((step) => step.id === "reply");
     if (reply) reply.state = "run";
     emit("plan", { steps: plan });
-    const result = await streamModel(history, sendToken, isAborted, signal, defs, sendThink, session.id);
+    let result = await streamModel(withAttachmentContent(history), sendToken, isAborted, signal, defs, sendThink, session.id);
     if (result.usage) {
       session.lastUsage = { ...result.usage, at: Date.now() };
       emit("usage", session.lastUsage);
     }
     if (isAborted()) return "aborted";
+    if (!result.toolCalls.length && !String(result.content ?? "").trim() && truncated(result) && !quietRetried) {
+      // 典型形态：reasoning_content 把 max_tokens 全用光，正文一个字都没有。
+      // 关掉思考、清掉思考深度重跑同一轮，让额度落到正文上。
+      quietRetried = true;
+      emit("think", { text: "\n\n（这一轮输出额度全被思考用掉了，正在关掉思考重试。）\n" });
+      let retry = null;
+      try {
+        retry = await streamModel(withAttachmentContent(history), sendToken, isAborted, signal, defs, sendThink, session.id, {
+          thinking: false,
+          effort: "",
+        });
+      } catch (error) {
+        if (isAborted() || error?.name === "AbortError") return "aborted";
+        retry = null;
+      }
+      if (retry?.usage) {
+        session.lastUsage = { ...retry.usage, at: Date.now() };
+        emit("usage", session.lastUsage);
+      }
+      if (isAborted()) return "aborted";
+      if (retry && (String(retry.content ?? "").trim() || retry.toolCalls.length)) result = retry;
+      else cutNote = "\n\n这一轮模型把输出额度全用在思考上了，正文没有吐出来。可以在设置里调高「输出上限」，或把「思考深度」调低，再发一次。";
+    }
     if (!result.toolCalls.length) {
+      if (truncated(result) && String(result.content ?? "").trim()) {
+        cutNote = "\n\n（回答写到输出上限被截断了，说「接着写」我继续。）";
+      }
       hitLimit = false;
       break;
     }
@@ -1187,6 +1534,7 @@ async function runModel(session, assistant, plan, emit, isAborted, signal, mode,
 
   publishContext(session, emit, mode);
   if (hitLimit) await speak(sendToken, "\n\n连续调用工具已到上限，先停在这里。", isAborted);
+  if (cutNote) await speak(sendToken, cutNote, isAborted);
   if (!assistant.content.trim() && assistant.tools.length === 0 && !assistant.thinking) {
     await speak(sendToken, "模型没有返回内容。", isAborted);
   }
@@ -1320,17 +1668,25 @@ async function runSubagent(args, signal, host) {
 }
 
 async function runTurn(session, body, emit, isAborted, signal) {
-  const text = String(body.text ?? "").trim().slice(0, 8000);
   const mode = ["ask", "approve", "auto"].includes(body.mode) ? body.mode : "approve";
-  if (!text) throw new Error("内容是空的");
+  const attachmentIds = Array.isArray(body.attachments) ? body.attachments.map((item) => String(item)).slice(0, 16) : [];
+  const attachmentList = attachmentIds
+    .map((id) => fileIndex[id])
+    .filter(Boolean)
+    .map(attachmentMeta);
+  let text = String(body.text ?? "").trim().slice(0, 8000);
+  if (!text && !attachmentList.length) throw new Error("内容是空的");
+  if (!text) text = `（发来 ${attachmentList.length} 个附件：${attachmentList.map((file) => file.name).join("、")}）`;
 
   const userMessage = { id: randomUUID(), role: "user", content: text, tools: [] };
+  if (attachmentList.length) userMessage.attachments = attachmentList;
   session.messages.push(userMessage);
   stamp(session, userMessage);
   noteGoal(session, text);
   if (session.title === "新会话") session.title = text.replace(/\s+/g, " ").slice(0, 22);
   session.updatedAt = Date.now();
   session.status = "running";
+  session.lastWarning = null;
 
   const assistant = { id: randomUUID(), role: "assistant", content: "", thinking: "", tools: [] };
   session.messages.push(assistant);
@@ -1359,9 +1715,11 @@ async function runTurn(session, body, emit, isAborted, signal) {
       ? await runModel(session, assistant, plan, emit, isAborted, signal, mode, sendToken)
       : await runLocal(session, assistant, plan, emit, isAborted, signal, text, mode, sendToken);
     if (outcome === "aborted" || isAborted()) {
+      noteWarning(session, "aborted", "任务已手动停止。");
       session.status = "idle";
       session.pendingTool = null;
       session.updatedAt = Date.now();
+      emit("warning", session.lastWarning);
       writeJson(SESSIONS_PATH, sessions);
       return;
     }
@@ -1369,9 +1727,11 @@ async function runTurn(session, body, emit, isAborted, signal) {
     usage.record(session, userMessage.seq);
   } catch (error) {
     if (isAborted() || error?.name === "AbortError") {
+      noteWarning(session, "aborted", "任务已中断。");
       session.status = "idle";
       session.pendingTool = null;
       session.updatedAt = Date.now();
+      emit("warning", session.lastWarning);
       writeJson(SESSIONS_PATH, sessions);
       return;
     }
@@ -1481,8 +1841,8 @@ const server = http.createServer(async (req, res) => {
       if (body.maxTokens === null) next.maxTokens = null;
       else if (body.maxTokens !== undefined && body.maxTokens !== "") {
         const value = Math.round(Number(body.maxTokens));
-        if (!Number.isFinite(value) || value < 256 || value > 64_000) {
-          sendJson(res, 400, { error: "最大输出需要在 256 和 64000 之间，留空则用模型默认值。" });
+        if (!Number.isFinite(value) || value < 256 || value > 384_000) {
+          sendJson(res, 400, { error: "最大输出需要在 256 和 384000 之间，留空则用模型默认值。" });
           return;
         }
         next.maxTokens = value;
@@ -1518,10 +1878,57 @@ const server = http.createServer(async (req, res) => {
           return;
         }
       }
-      next.modelChoices = normalizeModelChoices(next.modelChoices, next.model);
-      next.providerModels = normalizeProviderModels(next.providerModels, providerKeyOf(next.baseUrl), next.model, next.modelChoices);
+      // 供应商：整表提交时保留条目里没带的旧密钥；只提交单个字段时落到当前供应商。
+      let providers = { ...(config.providers ?? {}) };
+      if (body.providers && typeof body.providers === "object" && !Array.isArray(body.providers)) {
+        const previous = config.providers ?? {};
+        const incoming = {};
+        for (const [key, item] of Object.entries(body.providers)) {
+          if (!item || typeof item !== "object") continue;
+          const id = String(item.id ?? key).trim().slice(0, 40) || `custom-${Object.keys(incoming).length + 1}`;
+          const baseUrl = String(item.baseUrl ?? previous[id]?.baseUrl ?? "").trim();
+          if (!/^https?:\/\//i.test(baseUrl)) {
+            sendJson(res, 400, { error: "供应商的接口地址需要以 http 或 https 开头。" });
+            return;
+          }
+          incoming[id] = {
+            id,
+            name:
+              String(item.name ?? previous[id]?.name ?? "").trim().slice(0, 40) ||
+              PROVIDER_NAMES[providerKeyOf(baseUrl)] ||
+              "供应商",
+            baseUrl,
+            model: String(item.model ?? previous[id]?.model ?? "").trim().slice(0, 120),
+            choices: normalizeModelChoices(item.choices, item.model ?? previous[id]?.model),
+            apiKey: typeof item.apiKey === "string" ? item.apiKey.trim() : previous[id]?.apiKey ?? "",
+          };
+          if (Object.keys(incoming).length >= 20) break;
+        }
+        if (!Object.keys(incoming).length) {
+          sendJson(res, 400, { error: "至少要留一个供应商。" });
+          return;
+        }
+        providers = incoming;
+      } else {
+        const targetId =
+          (typeof body.activeProvider === "string" && providers[body.activeProvider] ? body.activeProvider : "") ||
+          config.activeProvider;
+        const active = providers[targetId];
+        if (active) {
+          const patched = { ...active };
+          if (typeof body.baseUrl === "string" && body.baseUrl.trim()) patched.baseUrl = body.baseUrl.trim();
+          if (typeof body.model === "string" && body.model.trim()) patched.model = body.model.trim();
+          if (typeof body.apiKey === "string") patched.apiKey = body.apiKey.trim();
+          if (Array.isArray(body.modelChoices)) patched.choices = normalizeModelChoices(body.modelChoices, patched.model);
+          providers[active.id] = patched;
+        }
+      }
+      const activeProvider =
+        (typeof body.activeProvider === "string" && providers[body.activeProvider] ? body.activeProvider : "") ||
+        (providers[config.activeProvider] ? config.activeProvider : Object.keys(providers)[0]);
+      applyActiveProvider(next, providers, activeProvider);
       // 换模型（或刚调过档位）时，把该模型的调优值物化到全局字段，请求和界面都按新模型生效。
-      const switchedModel = typeof body.model === "string" && Boolean(body.model.trim()) && body.model.trim() !== config.model;
+      const switchedModel = next.model !== config.model;
       if ((switchedModel || body.modelProfiles !== undefined) && next.modelProfiles?.[next.model]) {
         applyModelProfile(next, next.modelProfiles[next.model]);
       }
@@ -1534,11 +1941,16 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/models") {
       const body = await readBody(req);
+      const stored = typeof body.providerId === "string" ? config.providers[body.providerId] : null;
       const trial = {
         ...config,
-        baseUrl: typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : config.baseUrl,
+        baseUrl:
+          typeof body.baseUrl === "string" && body.baseUrl.trim()
+            ? body.baseUrl.trim()
+            : stored?.baseUrl || config.baseUrl,
       };
       if (typeof body.apiKey === "string" && body.apiKey.trim()) trial.apiKey = body.apiKey.trim();
+      else if (stored?.apiKey) trial.apiKey = stored.apiKey;
       if (!trial.apiKey) {
         sendJson(res, 400, { error: "先填写密钥。" });
         return;
@@ -1555,14 +1967,20 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/config/test") {
       const body = await readBody(req);
+      const stored = typeof body.providerId === "string" ? config.providers[body.providerId] : null;
       const trial = {
         ...config,
-        baseUrl: typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : config.baseUrl,
-        model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : config.model,
+        baseUrl:
+          typeof body.baseUrl === "string" && body.baseUrl.trim()
+            ? body.baseUrl.trim()
+            : stored?.baseUrl || config.baseUrl,
+        model:
+          typeof body.model === "string" && body.model.trim() ? body.model.trim() : stored?.model || config.model,
         thinking: typeof body.thinking === "boolean" ? body.thinking : config.thinking,
         contextLimit: body.contextLimit === null || body.contextLimit === "" ? null : validWindow(body.contextLimit) ?? config.contextLimit,
       };
       if (typeof body.apiKey === "string" && body.apiKey.trim()) trial.apiKey = body.apiKey.trim();
+      else if (stored?.apiKey) trial.apiKey = stored.apiKey;
       if (!trial.apiKey) {
         sendJson(res, 400, { error: "先填写密钥。" });
         return;
@@ -1574,6 +1992,28 @@ const server = http.createServer(async (req, res) => {
         const message = error instanceof Error ? error.message : "探测失败";
         sendJson(res, 400, { error: message });
       }
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/files") {
+      const name = url.searchParams.get("name") || "file";
+      try {
+        const buffer = await readRaw(req);
+        if (!buffer.length) {
+          sendJson(res, 400, { error: "这个文件是空的。" });
+          return;
+        }
+        const entry = saveAttachment(name, req.headers["content-type"], buffer);
+        sendJson(res, 201, attachmentMeta(entry));
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : "文件没有存下来。" });
+      }
+      return;
+    }
+
+    const attachmentRoute = url.pathname.match(/^\/files\/([A-Za-z0-9-]{6,64})$/);
+    if (attachmentRoute && req.method === "GET") {
+      sendAttachment(res, fileIndex[attachmentRoute[1]], url.searchParams.get("download") === "1");
       return;
     }
 
@@ -2045,6 +2485,69 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // 对话交接：导出一份 Markdown，或直接开一个带着这份文档的新会话（对齐 bili export）。
+    const handoffRoute = url.pathname.match(/^\/sessions\/([^/]+)\/handoff$/);
+    if (handoffRoute && (req.method === "GET" || req.method === "POST")) {
+      const session = findSession(handoffRoute[1]);
+      if (!session) {
+        sendJson(res, 404, { error: "找不到会话" });
+        return;
+      }
+      const profile = providerProfile(config);
+      let full = false;
+      if (req.method === "POST") {
+        const body = await readBody(req);
+        full = Boolean(body?.full);
+      } else {
+        full = url.searchParams.get("full") === "1" || url.searchParams.get("full") === "true";
+      }
+      const document = exportHandoff(session, {
+        full,
+        limit: profile.contextLimit,
+        meta: {
+          title: session.title,
+          model: config.model,
+          provider: profile.label,
+          workspace: session.workspace ?? config.workspace,
+        },
+      });
+      if (req.method === "GET") {
+        sendJson(res, 200, document);
+        return;
+      }
+      const handoff = document.markdown.slice(0, 60_000);
+      const next = {
+        id: randomUUID(),
+        title: `接手：${String(session.title || "会话").replace(/\s+/g, " ").slice(0, 34)}`,
+        status: "idle",
+        surface: session.surface === "editor" ? "editor" : "agent",
+        workspace: session.workspace ?? config.workspace,
+        updatedAt: Date.now(),
+        messages: [
+          {
+            id: randomUUID(),
+            role: "user",
+            content: `以下是上一个会话的交接文档。先把它读完，再按里面的「目标与进度」接着做。\n\n---\n\n${handoff}`,
+            tools: [],
+          },
+        ],
+        plan: [],
+        handedFrom: { id: session.id, title: session.title, at: Date.now() },
+      };
+      ensureSurface(next);
+      stamp(next, next.messages[0]);
+      next.context = projectMessages(next, systemPrompt(), { nudge: false, limit: profile.contextLimit }).view;
+      sessions.push(next);
+      writeJson(SESSIONS_PATH, sessions);
+      sendJson(res, 201, {
+        session: publicSession(next),
+        filename: document.filename,
+        chars: document.chars,
+        stats: document.stats,
+      });
+      return;
+    }
+
     const decide = url.pathname.match(/^\/sessions\/([^/]+)\/decide$/);
     if (req.method === "POST" && decide) {
       const body = await readBody(req);
@@ -2115,13 +2618,16 @@ const server = http.createServer(async (req, res) => {
       try {
         await runTurn(session, body, emit, () => aborted, signal.signal);
       } catch (error) {
-        const text = error instanceof Error ? error.message : "运行失败";
+        const info = classifyError(error);
+        const text = info.message;
+        const warning = noteWarning(session, info.kind, text, { detail: info.detail });
         session.status = "error";
         session.pendingTool = null;
         const last = session.messages[session.messages.length - 1];
         if (last?.role === "assistant" && !last.content) last.content = text;
+        emit("warning", warning);
         emit("status", { status: "error" });
-        emit("error", { message: text });
+        emit("error", { message: text, kind: info.kind });
         emit("done", { session: publicSession(session) });
         writeJson(SESSIONS_PATH, sessions);
       } finally {

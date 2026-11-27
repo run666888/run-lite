@@ -162,6 +162,82 @@ async function startRuntime() {
   return base;
 }
 
+
+let hotBusy = false;
+let hotPending = "";
+let hotTimer = null;
+let hotWatchers = [];
+
+function deferHotReload(kind) {
+  hotPending = hotPending === "runtime" ? "runtime" : kind;
+  note(`hot reload deferred (${kind})`);
+}
+
+function applyHotReload(kind) {
+  if (PACKAGED || hotTimer) return;
+  if (hotBusy) {
+    deferHotReload(kind);
+    note("hot reload still busy");
+    return;
+  }
+  const target = win;
+  if (!target) return;
+  note(`hot reload ${kind}`);
+  target.webContents.send("win:notice", {
+    kind: "reload",
+    message: kind === "runtime" ? "运行时已更新，界面会重新连接，会话不会丢。" : "界面已更新，正在重新加载。",
+  });
+  hotTimer = setTimeout(async () => {
+    hotTimer = null;
+    if (hotBusy) {
+      deferHotReload(kind);
+      note("hot reload still busy at timer");
+      return;
+    }
+    if (kind === "runtime") {
+      stopRuntime();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      try {
+        const url = await startRuntime();
+        win?.loadURL(url);
+      } catch (error) {
+        note(`hot restart runtime failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else {
+      win?.webContents.reloadIgnoringCache();
+    }
+  }, 1800);
+}
+
+function queueHotReload(kind) {
+  if (PACKAGED) return;
+  if (hotBusy) {
+    deferHotReload(kind);
+    return;
+  }
+  applyHotReload(kind);
+}
+
+function watchHotFiles() {
+  if (PACKAGED) return;
+  const dirs = [
+    [path.join(ROOT, "runtime"), "runtime"],
+    [path.join(ROOT, "shell", "dist"), "ui"],
+  ];
+  for (const [dir, kind] of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const watcher = fs.watch(dir, { recursive: true }, (_event, file) => {
+        if (!file || String(file).includes("server.mjs.tmp")) return;
+        queueHotReload(kind);
+      });
+      hotWatchers.push(watcher);
+    } catch (error) {
+      note(`watch ${kind} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
 function createWindow(url) {
   // 高分屏上工作区可能只比手机宽一点，窗口不能比屏幕还大
   const display = screen.getPrimaryDisplay();
@@ -265,6 +341,14 @@ ipcMain.on("win:toggle", () => {
   else win.maximize();
 });
 ipcMain.on("win:close", () => win?.close());
+ipcMain.on("win:busy", (_event, value) => {
+  hotBusy = Boolean(value);
+  if (!hotBusy && hotPending) {
+    const kind = hotPending;
+    hotPending = "";
+    applyHotReload(kind);
+  }
+});
 ipcMain.on("win:zoom", (_event, factor) => {
   const value = Math.min(2.4, Math.max(0.8, Number(factor) || ZOOM));
   win?.webContents.setZoomFactor(value);
@@ -298,6 +382,8 @@ ipcMain.on("win:drag-move", () => {
     const y = Math.round(point.y - 18);
     win.unmaximize();
     win.setBounds({ x, y, width: normal.width, height: normal.height }, false);
+    // 立刻让渲染层切回圆角，不等 unmaximize 事件排队
+    win.webContents.send("win:state", { maximized: false, fullscreen: false });
     titleDrag.anchor = { x: point.x - x, y: point.y - y };
     titleDrag.restored = true;
     return;
@@ -318,6 +404,7 @@ app.whenReady().then(async () => {
     }
     createWindow(url);
     createTray(path.join(HERE, "icons", "icon.ico"));
+    watchHotFiles();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     note(`启动失败：${message}`);

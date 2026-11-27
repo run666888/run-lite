@@ -371,6 +371,7 @@ async function call(built, signal) {
 function encodeChat(profile, messages, keepReasoning) {
   return messages.map((message) => {
     const out = { role: message.role, content: message.content ?? "" };
+    if (Array.isArray(message.files) && message.files.length) out.content = chatContent(message);
     if (message.role === "assistant" && message.tool_calls?.length) out.tool_calls = message.tool_calls;
     if (message.role === "tool") out.tool_call_id = message.tool_call_id;
     if ((profile.id === "deepseek" || profile.wireModel.startsWith("deepseek")) && profile.thinking && keepReasoning && message.role === "assistant") {
@@ -378,6 +379,20 @@ function encodeChat(profile, messages, keepReasoning) {
     }
     return out;
   });
+}
+
+// 有附件的消息：图片按 image_url 塞进 content 数组，文本附件拼进正文，其余只给一段路径说明。
+function chatContent(message) {
+  const parts = [String(message.content ?? "")];
+  const images = [];
+  for (const file of message.files) {
+    if (file.kind === "image" && file.url) images.push({ type: "image_url", image_url: { url: file.url } });
+    else if (file.kind === "text" && typeof file.text === "string") parts.push(`【附件：${file.name}】\n${file.text}`);
+    else if (file.note) parts.push(file.note);
+  }
+  const text = parts.filter((part) => String(part ?? "").trim()).join("\n\n");
+  if (!images.length) return text;
+  return [{ type: "text", text: text || "（见下面这些附件）" }, ...images];
 }
 
 function encodeAnthropic(messages) {
@@ -405,10 +420,30 @@ function encodeAnthropic(messages) {
     flush();
     if (message.role === "user") {
       const text = String(message.content ?? "").trim();
-      if (!text) continue;
+      const extra = [];
+      const images = [];
+      for (const file of message.files ?? []) {
+        if (file.kind === "image" && file.data) {
+          images.push(file);
+          continue;
+        }
+        if (file.kind === "text" && typeof file.text === "string") extra.push(`【附件：${file.name}】\n${file.text}`);
+        else if (file.note) extra.push(file.note);
+      }
+      const fullText = [text, ...extra].filter(Boolean).join("\n\n");
+      if (images.length) {
+        const blocks = [];
+        if (fullText) blocks.push({ type: "text", text: fullText });
+        for (const file of images) {
+          blocks.push({ type: "image", source: { type: "base64", media_type: file.mime || "image/png", data: file.data } });
+        }
+        out.push({ role: "user", content: blocks });
+        continue;
+      }
+      if (!fullText) continue;
       const prev = out.at(-1);
-      if (prev?.role === "user" && typeof prev.content === "string") prev.content = `${prev.content}\n\n${text}`;
-      else out.push({ role: "user", content: text });
+      if (prev?.role === "user" && typeof prev.content === "string") prev.content = `${prev.content}\n\n${fullText}`;
+      else out.push({ role: "user", content: fullText });
       continue;
     }
     if (message.role === "assistant") {
@@ -463,11 +498,16 @@ function normalizeUsage(usage) {
 }
 
 async function readChat(response, send, sendThink) {
-  const state = { content: "", thinking: "", calls: [], usage: null };
+  const state = { content: "", thinking: "", calls: [], usage: null, finish: null };
   await readSse(response, (json) => {
+    if (json.error) {
+      const raw = json.error?.message || json.error?.type || "";
+      throw new Error(explainStatus(400, raw));
+    }
     if (json.usage) state.usage = normalizeUsage(json.usage) ?? state.usage;
     const choice = json.choices?.[0];
     if (!choice) return;
+    if (choice.finish_reason) state.finish = String(choice.finish_reason);
     const delta = choice.delta ?? {};
     if (delta.content) {
       state.content += delta.content;
@@ -488,6 +528,7 @@ async function readAnthropic(response, send, sendThink) {
   const state = { content: "", thinking: "", calls: [], blocks: [], usage: null };
   await readSse(response, (json) => {
     if (json.usage) state.usage = normalizeUsage(json.usage) ?? state.usage;
+    if (json.type === "message_delta" && json.delta?.stop_reason) state.finish = String(json.delta.stop_reason);
     if (json.type === "error") throw new Error(explainStatus(400, json.error?.message || ""));
     if (json.type === "content_block_start") {
       const block = json.content_block ?? {};
@@ -560,6 +601,7 @@ function finish(state) {
     content: state.content,
     thinking: state.thinking,
     usage: state.usage ?? null,
+    finish: state.finish ?? null,
     toolCalls: state.calls.filter((call) => call?.name).map((call) => ({
       id: call.id || randomUUID(),
       name: call.name,

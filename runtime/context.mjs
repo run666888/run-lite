@@ -171,6 +171,7 @@ export function projectMessages(session, system, options = {}) {
     }
     if (message.shadowed || !message.content) continue;
     const item = { role: message.role, content: message.content };
+    if (Array.isArray(message.attachments) && message.attachments.length) item.attachments = message.attachments;
     if (options.keepReasoning && message.role === "assistant" && message.thinking) {
       item.reasoning_content = message.thinking;
     }
@@ -446,4 +447,160 @@ function snippet(text, needle) {
   const at = source.toLowerCase().indexOf(needle.toLowerCase());
   const from = Math.max(0, at - 24);
   return source.slice(from, from + 90);
+}
+
+// 把会话导出成一份可以贴到新会话里的交接文档（对齐 bili export 的语义）。
+export function exportHandoff(session, options = {}) {
+  ensureSurface(session);
+  const full = Boolean(options.full);
+  const meta = options.meta ?? {};
+  const view = buildView(session, options.limit);
+  const ordered = [...session.messages].sort((a, b) => a.seq - b.seq);
+  const active = session.blocks.filter((block) => block.active);
+  const restored = session.blocks.filter((block) => !block.active);
+  const when = new Date(Number(meta.now) || Date.now());
+  const timeText = when.toLocaleString("zh-CN", { hour12: false });
+  const title = String(meta.title || session.title || "未命名的会话").trim();
+  const providers = [meta.model, meta.provider].filter(Boolean).join(" · ");
+
+  const header = [
+    `# 会话交接 · ${title}`,
+    "",
+    "> 这是从 RUN-LITE 会话导出的交接文档。把整篇粘到新会话的开场消息里，接手的一方就能接着做。",
+    "",
+    `- 导出时间：${timeText}`,
+    `- 模型：${providers || "没有记录"}`,
+    meta.workspace ? `- 工作区：${meta.workspace}` : "",
+    `- 消息：共 ${ordered.length} 条，当前可见约 ${view.visibleTokens} / ${view.limit} token`,
+    `- 压缩块：${active.length} 个，收起约 ${view.shadowedTokens} token${restored.length ? `；已放回 ${restored.length} 个` : ""}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const goal = session.goal;
+  const goalLines = [];
+  if (goal) {
+    goalLines.push(`- 目标：${goal.objective}`);
+    goalLines.push(`- 状态：${goal.status === "done" ? "已完成" : "进行中"}`);
+    const tasks = (goal.tasks ?? []).map(
+      (task) => `  - [${task.state === "done" ? "x" : task.state === "run" ? "~" : " "}] ${task.label}`,
+    );
+    if (tasks.length) goalLines.push("- 进度：", ...tasks);
+  }
+  const todos = Array.isArray(session.todos) ? session.todos : [];
+  const todoLines = todos.map(
+    (todo) => `- [${todo.status === "completed" ? "x" : todo.status === "in_progress" ? "~" : " "}] ${todo.content}`,
+  );
+
+  const blockSections = active.map((block) => {
+    const lines = [
+      `### ${block.id} · 第 ${block.tier} 层 · 序号 ${block.startSeq}-${block.endSeq} · 收起 ${block.shadowedTokens} token`,
+      "",
+      block.summary,
+    ];
+    if (block.verified?.length) lines.push("", `核对过：${block.verified.join("、")}`);
+    if (full) {
+      lines.push("", "<details><summary>这一段的原文</summary>", "");
+      for (const message of ordered) {
+        if (message.seq < block.startSeq || message.seq > block.endSeq) continue;
+        const text =
+          bodyText(message.content, 4000) ||
+          `（没有正文${message.thinking ? `，只有 ${message.thinking.length} 字的思考` : ""}）`;
+        lines.push(`**#${message.seq} ${roleName(message.role)}**`, "", text, "");
+      }
+      lines.push("</details>");
+    }
+    return lines.join("\n");
+  });
+
+  const visible = ordered.filter(
+    (message) => !activeBlockAt(session, message.seq) && !message.shadowed && String(message.content ?? "").trim(),
+  );
+  const picked = full ? visible : visible.slice(-40);
+  const skipped = visible.length - picked.length;
+  const chatSections = picked.map((message) => {
+    const lines = [`### #${message.seq} ${roleName(message.role)}`, ""];
+    if (message.role === "assistant" && message.thinking) {
+      lines.push(`（这一段有 ${message.thinking.length} 字的思考过程，这里只留结论。）`, "");
+    }
+    lines.push(bodyText(message.content, full ? 6000 : 2600));
+    const tools = message.tools ?? [];
+    if (tools.length) {
+      lines.push("");
+      for (const tool of tools.slice(0, 8)) {
+        const name = tool.name || tool.label || tool.id || "工具";
+        const note = clip(`${tool.summary ?? ""} ${tool.detail ?? ""}`);
+        lines.push(`- 用过 ${name}${note ? `：${note}` : ""}`);
+      }
+    }
+    return lines.join("\n");
+  });
+
+  const body = [
+    header,
+    "",
+    "## 目标与进度",
+    goalLines.length ? goalLines.join("\n") : "- 没有记录目标。",
+    "",
+    todoLines.length ? "### 待办" : "",
+    todoLines.length ? todoLines.join("\n") : "",
+    "",
+    `## 压缩块摘要（${active.length}）`,
+    blockSections.length ? blockSections.join("\n\n") : "没有压缩块。整段对话都是原文。",
+    "",
+    restored.length ? `## 已放回的块（${restored.length}）` : "",
+    restored.length
+      ? restored.map((block) => `- ${block.id} · 原序号 ${block.startSeq}-${block.endSeq} · ${clip(block.summary)}`).join("\n")
+      : "",
+    "",
+    `## 最近的对话${skipped ? `（更早的 ${skipped} 条可见消息已略）` : ""}`,
+    chatSections.length ? chatSections.join("\n\n") : "没有可见的消息。",
+    "",
+    "## 接手须知",
+    "- 上面每个块只有摘要，细节在里面；需要原文时回老会话里查，别自己补写。",
+    "- 路径、决定和报错原样保留，不要顺手改写。",
+    "- 先把「目标与进度」对一遍，再决定下一步动哪一个文件。",
+  ]
+    .filter((line) => line !== "")
+    .join("\n\n")
+    .replace(/\n{3,}/g, "\n\n");
+
+  const limited = body.length > 240_000 ? `${body.slice(0, 240_000)}\n\n（交接文档过长，已截到 24 万字符。）` : body;
+  return {
+    markdown: limited,
+    filename: handoffName(title, when),
+    chars: limited.length,
+    stats: {
+      messages: ordered.length,
+      visible: visible.length,
+      included: picked.length,
+      blocks: active.length,
+      restored: restored.length,
+      full,
+    },
+  };
+}
+
+export function handoffName(title, when = new Date()) {
+  const slug = String(title || "会话")
+    .replace(/[\\/:*?"<>|\s]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24) || "会话";
+  const pad = (value) => String(value).padStart(2, "0");
+  const stamp = `${when.getFullYear()}${pad(when.getMonth() + 1)}${pad(when.getDate())}-${pad(when.getHours())}${pad(when.getMinutes())}`;
+  return `handoff-${slug}-${stamp}.md`;
+}
+
+function roleName(role) {
+  if (role === "user") return "你";
+  if (role === "assistant") return "助手";
+  if (role === "tool") return "工具结果";
+  return "系统";
+}
+
+function bodyText(text, cap) {
+  const source = String(text ?? "").trim();
+  if (!source) return "";
+  if (source.length <= cap) return source;
+  return `${source.slice(0, cap)}\n\n（后面还有 ${source.length - cap} 字，已略。）`;
 }

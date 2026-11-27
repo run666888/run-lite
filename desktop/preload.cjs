@@ -9,4 +9,6 @@ contextBridge.exposeInMainWorld("desktop", {
   titleDragMove: () => ipcRenderer.send("win:drag-move"),
   endTitleDrag: () => ipcRenderer.send("win:drag-end"),
   onWindowState: (callback) => ipcRenderer.on("win:state", (_event, state) => callback(state)),
+  setBusy: (value) => ipcRenderer.send("win:busy", Boolean(value)),
+  onNotice: (callback) => ipcRenderer.on("win:notice", (_event, notice) => callback(notice)),
 });

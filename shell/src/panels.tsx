@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  getHandoff,
   installPlugin,
   listPlugins,
   openExternal,
@@ -28,8 +29,27 @@ import type {
   UsageSummary,
 } from "./types";
 
+function summarizeSteps(steps: PlanStep[]) {
+  const visible = steps.filter((step) => !["记下要求", "模型流式回复", "整理回复"].includes(step.label));
+  const grouped = new Map<string, { id: string; label: string; state: PlanStep["state"]; count: number }>();
+  for (const step of visible) {
+    const item = grouped.get(step.label);
+    if (!item) {
+      grouped.set(step.label, { id: step.id, label: step.label, state: step.state, count: 1 });
+      continue;
+    }
+    item.count += 1;
+    if (step.state === "run" || (step.state !== "done" && item.state === "done")) item.state = step.state;
+  }
+  return [...grouped.values()].map((step) => ({
+    ...step,
+    label: step.count > 1 ? `${step.label} ×${step.count}` : step.label,
+  }));
+}
+
 export function PlanPane({ steps, todos = [] }: { steps: PlanStep[]; todos?: Todo[] }) {
-  if (!steps.length && !todos.length) return <p className="dock-empty">暂无任务。</p>;
+  const summarizedSteps = summarizeSteps(steps);
+  if (!summarizedSteps.length && !todos.length) return <p className="dock-empty">暂无待办或工具操作。</p>;
   const done = todos.filter((todo) => todo.status === "completed").length;
   return (
     <div className="plan-pane">
@@ -51,13 +71,13 @@ export function PlanPane({ steps, todos = [] }: { steps: PlanStep[]; todos?: Tod
           </ul>
         </section>
       )}
-      {steps.length > 0 && (
+      {summarizedSteps.length > 0 && (
         <section>
           <div className="todo-head">
-            <span>步骤</span>
+            <span>本轮操作</span>
           </div>
           <ol className="steps">
-            {steps.map((step) => (
+            {summarizedSteps.map((step) => (
               <li key={step.id} data-state={step.state}>
                 <i />
                 <span>{step.label}</span>
@@ -174,7 +194,7 @@ export function GoalPane({
         <div className="goal-head">
           <span className="goal-tag">{goal.status === "done" ? "已完成" : "进行中"}</span>
           <small>
-            {goal.manual ? "手动改过" : "自动跟随最新输入"} · 第 {goal.revision || 1} 次
+            {goal.manual ? "手动设定" : "本会话目标"}
           </small>
         </div>
         {editing ? (
@@ -244,11 +264,12 @@ export function GoalPane({
           </div>
         )}
       </div>
-      {goal.history?.length > 0 && (
+      {goal.history?.some((item) => item.kind !== "update") && (
         <div className="goal-history">
-          <p className="file-hint">目标变更</p>
+          <p className="file-hint">目标记录</p>
           <ul>
             {[...goal.history]
+              .filter((item) => item.kind !== "update")
               .reverse()
               .slice(0, 8)
               .map((item, index) => (
@@ -277,14 +298,21 @@ function historyKind(kind: string) {
 export function ContextPane({
   view,
   messages,
+  sessionId,
   onRestore,
+  onHandoff,
 }: {
   view?: ContextView | null;
   messages: ChatMessage[];
+  sessionId: string;
   onRestore: (blockId: string) => void;
+  onHandoff: (full: boolean) => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
+  const [full, setFull] = useState(false);
+  const [busy, setBusy] = useState<"" | "copy" | "save" | "new">("");
+  const [handoffNote, setHandoffNote] = useState("");
   if (!view) {
     return <p className="dock-empty">暂无上下文。</p>;
   }
@@ -293,8 +321,89 @@ export function ContextPane({
   const blocks = view.blocks.filter((block) => !q || block.id.includes(q) || block.summary.toLowerCase().includes(q));
   const items = view.items.filter((item) => !q || `${item.preview} ${item.role}`.toLowerCase().includes(q));
   const restored = view.restored ?? [];
+
+  async function buildHandoff() {
+    const document = await getHandoff(sessionId, full);
+    const summary = `${document.stats.blocks} 个块 · ${document.stats.included} 条对话 · ${Math.round(document.chars / 1000)}k 字`;
+    return { document, summary };
+  }
+
+  async function copyHandoff() {
+    if (busy) return;
+    setBusy("copy");
+    setHandoffNote("");
+    try {
+      const { document, summary } = await buildHandoff();
+      await navigator.clipboard.writeText(document.markdown);
+      setHandoffNote(`已复制 ${summary}`);
+    } catch (error) {
+      setHandoffNote(error instanceof Error ? `没有复制成功：${error.message}` : "没有复制成功");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function saveHandoff() {
+    if (busy) return;
+    setBusy("save");
+    setHandoffNote("");
+    try {
+      const { document, summary } = await buildHandoff();
+      const blob = new Blob([document.markdown], { type: "text/markdown;charset=utf-8" });
+      const href = URL.createObjectURL(blob);
+      const anchor = window.document.createElement("a");
+      anchor.href = href;
+      anchor.download = document.filename;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 4000);
+      setHandoffNote(`已存成 ${document.filename} · ${summary}`);
+    } catch (error) {
+      setHandoffNote(error instanceof Error ? `没有存下来：${error.message}` : "没有存下来");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function startHandoff() {
+    if (busy) return;
+    setBusy("new");
+    setHandoffNote("");
+    try {
+      await onHandoff(full);
+      setHandoffNote("已经开了一个接手会话，直接从那里接着做。");
+    } catch (error) {
+      setHandoffNote(error instanceof Error ? `没有开成：${error.message}` : "没有开成");
+    } finally {
+      setBusy("");
+    }
+  }
+
   return (
     <div className="context-pane">
+      <section className="handoff-card">
+        <div className="handoff-head">
+          <strong>对话交接</strong>
+          <small>导出成 Markdown：粘到别处，或直接开一个新会话接住。</small>
+        </div>
+        <div className="handoff-actions">
+          <button className="ghost" type="button" disabled={busy !== ""} onClick={() => void copyHandoff()}>
+            {busy === "copy" ? "复制中…" : "复制交接"}
+          </button>
+          <button className="ghost" type="button" disabled={busy !== ""} onClick={() => void saveHandoff()}>
+            {busy === "save" ? "存盘中…" : "存成文件"}
+          </button>
+          <button className="primary" type="button" disabled={busy !== ""} onClick={() => void startHandoff()}>
+            {busy === "new" ? "正在开…" : "新会话接手"}
+          </button>
+        </div>
+        <label className="handoff-full">
+          <input type="checkbox" checked={full} onChange={(event) => setFull(event.target.checked)} />
+          连压缩块的原文一起带上（文档会长很多）
+        </label>
+        <p className="handoff-note">
+          {handoffNote || `会带上 ${view.blocks.length} 个块摘要、目标与待办，和最近的可见对话。`}
+        </p>
+      </section>
       <div className="meter" aria-hidden>
         <i style={{ width: `${pct}%` }} data-hot={view.nudge === "空闲" ? "false" : "true"} />
       </div>
@@ -1457,7 +1566,7 @@ export function ModePane({
               <input
                 type="number"
                 min={256}
-                max={64000}
+                max={384000}
                 step={256}
                 value={editing.maxTokens ?? ""}
                 placeholder="留空跟随模型"

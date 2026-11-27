@@ -12,7 +12,16 @@ export type SettingsSection =
   | "usage"
   | "workspace"
   | "about";
-export type SessionStatus = "idle" | "running" | "attention" | "error";
+export type SessionStatus = "idle" | "running" | "attention" | "error" | "interrupted";
+
+export type SessionWarning = {
+  id: string;
+  kind: "auth" | "rate" | "network" | "timeout" | "aborted" | "model" | "runtime" | "tool" | "unknown";
+  message: string;
+  at: number;
+  detail?: string;
+  recoverable?: boolean;
+};
 
 export type ToolCard = {
   id: string;
@@ -24,11 +33,21 @@ export type ToolCard = {
   file?: string;
 };
 
+export type Attachment = {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "text" | "other";
+  url: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   content: string;
   tools: ToolCard[];
+  attachments?: Attachment[];
   thinking?: string;
   seq?: number;
   shadowed?: boolean;
@@ -150,6 +169,8 @@ export type Session = {
   messages: ChatMessage[];
   plan: PlanStep[];
   context?: ContextView | null;
+  warnings?: SessionWarning[];
+  lastWarning?: SessionWarning | null;
   goal?: Goal | null;
   subagents?: SubagentRun[];
   todos?: Todo[];
@@ -275,12 +296,23 @@ export type TokenSummary = {
   total: number;
 };
 
+export type ProviderConfig = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasKey: boolean;
+  model: string;
+  choices: string[];
+};
+
 export type Config = {
   workspace: string;
   baseUrl: string;
   model: string;
   modelChoices: string[];
   providerModels: Record<string, { model: string; choices: string[] }>;
+  providers: Record<string, ProviderConfig>;
+  activeProvider: string;
   hasKey: boolean;
   provider: "deepseek" | "openai" | "anthropic" | "compatible";
   providerLabel: string;
