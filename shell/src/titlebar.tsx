@@ -15,12 +15,14 @@ const bridge = (globalThis as { desktop?: Bridge }).desktop;
 
 export function TitleBar({
   onToggleSide,
+  onToggleLayout,
   layout,
-  onLayout,
+  sideOpen,
 }: {
   onToggleSide: () => void;
+  onToggleLayout: () => void;
   layout: "chat" | "editor";
-  onLayout: (next: "chat" | "editor") => void;
+  sideOpen: boolean;
 }) {
   const [dragging, setDragging] = useState(false);
   const [trafficOpen, setTrafficOpen] = useState(false);
@@ -93,7 +95,9 @@ export function TitleBar({
                 bridge.close();
               }}
             >
-              <span aria-hidden="true">×</span>
+              <svg className="tl-glyph" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.9 3.9 12.1 12.1M12.1 3.9 3.9 12.1" />
+              </svg>
             </button>
             <button
               className="tl tl-min"
@@ -106,7 +110,9 @@ export function TitleBar({
                 bridge.minimize();
               }}
             >
-              <span aria-hidden="true">−</span>
+              <svg className="tl-glyph" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M2.6 8h10.8" />
+              </svg>
             </button>
             <button
               className="tl tl-max"
@@ -119,26 +125,29 @@ export function TitleBar({
                 bridge.toggle();
               }}
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M9 4H4v5M15 20h5v-5M4 4l6 6M20 20l-6-6" />
+              <svg className="tl-glyph tl-glyph-fill" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M1.9 1.9h10L1.9 11.9z" />
+                <path d="M14.1 14.1H4.1l10-10z" />
               </svg>
             </button>
           </div>
         </div>
       )}
-      <button className="tb-btn" type="button" aria-label="侧栏" onClick={onToggleSide}>
-        <PanelIcon />
-      </button>
-      <span className="wordmark">
+      {!sideOpen && (
+        <button className="tb-btn" type="button" aria-label="展开侧栏" title="展开侧栏" onClick={onToggleSide}>
+          <PanelIcon />
+        </button>
+      )}
+      <span className="wordmark" aria-label="RUN-LITE">
         <span className="wm-run">RUN</span>
         <span className="wm-dash">-</span>
         <span className="wm-lite">LITE</span>
       </span>
       <button
-        className="tb-mode-btn"
+        className="tb-layout-toggle"
         type="button"
         data-mode={layout}
-        onClick={() => onLayout(layout === "chat" ? "editor" : "chat")}
+        onClick={onToggleLayout}
         title={layout === "chat" ? "切到编辑器" : "切回 Agent"}
         aria-label={layout === "chat" ? "切到编辑器" : "切回 Agent"}
       >

@@ -16,11 +16,12 @@ import {
   renameSession,
   restoreContext,
   saveConfig,
+  sessionStream,
   streamMessage,
   uploadFile,
   writeFile,
 } from "./api";
-import { ArrowIcon, FolderIcon, PanelIcon, StopIcon } from "./icons";
+import { ArrowIcon, PanelIcon, StopIcon } from "./icons";
 import { TitleBar } from "./titlebar";
 import {
   appendText,
@@ -40,6 +41,7 @@ import {
   AgentsPane,
   GoalPane,
   ModelPane,
+  Mosaic,
   PlanPane,
   ProcessGroup,
   QuestionCard,
@@ -57,6 +59,7 @@ import type {
   Config,
   ContextView,
   Dock,
+  Drive,
   Goal,
   Mode,
   ModePreset,
@@ -75,12 +78,18 @@ import type {
   UsageSummary,
 } from "./types";
 
-const prompts = ["看看这个工作区里有什么", "搜索 RUN-LITE", "读取 `run.bat`"];
 const effortLabels: Record<string, string> = { none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" };
 const modes = [
   ["ask", "询问"],
   ["approve", "批准"],
   ["auto", "自动"],
+] as const;
+// 工作模式：决定一轮说完之后要不要自己接着做。
+const drives = [
+  ["once", "一次", "说完就停，等我下一句"],
+  ["task", "任务推进", "目标没做完就自己接着做，最多四段"],
+  ["create", "创造模式", "自己定目标、自己迭代，最多八段"],
+  ["plan", "只出方案", "只读文件、只给方案，不动手改"],
 ] as const;
 const dockTabs: [Dock, string][] = [
   ["goal", "目标"],
@@ -140,7 +149,16 @@ function readWidth(key: string, fallback: number) {
   return Number.isFinite(value) && value >= 180 ? value : fallback;
 }
 
-function groupSessions(list: Session[]) {
+// QQ 通道的工作区都挂在同一个根下面（<根>\<号>），侧栏靠这个认出来挂企鹅标。
+function isQqWorkspace(target: string, root: string) {
+  if (!target || !root) return false;
+  const normal = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const here = normal(target);
+  const base = normal(root);
+  return here === base || here.startsWith(`${base}/`);
+}
+
+function groupSessions(list: Session[], qqRoot = "") {
   const buckets = new Map<string, Session[]>();
   for (const session of list) {
     const key = (session.workspace || "").trim();
@@ -148,14 +166,24 @@ function groupSessions(list: Session[]) {
     if (bucket) bucket.push(session);
     else buckets.set(key, [session]);
   }
-  return [...buckets.entries()]
-    .map(([workspace, items]) => ({
-      workspace,
-      label: workspace ? folderName(workspace) : "未关联",
-      items: items.slice().sort((a, b) => b.updatedAt - a.updatedAt),
-      latest: Math.max(...items.map((session) => session.updatedAt)),
-    }))
+  const groups = [...buckets.entries()]
+    .map(([workspace, items]) => {
+      const qq = isQqWorkspace(workspace, qqRoot);
+      const name = workspace ? folderName(workspace) : "未关联";
+      return {
+        workspace,
+        qq,
+        label: name,
+        items: items.slice().sort((a, b) => b.updatedAt - a.updatedAt),
+        latest: Math.max(...items.map((session) => session.updatedAt)),
+      };
+    })
     .sort((a, b) => b.latest - a.latest);
+  // QQ 通道统一叫 QQ-Lite；一个号一个工作区，多了才在后面缀上号免得两行同名。
+  const qqCount = groups.filter((group) => group.qq).length;
+  return groups.map((group) =>
+    group.qq ? { ...group, label: qqCount > 1 ? `QQ-Lite · ${group.label}` : "QQ-Lite" } : group,
+  );
 }
 
 function mergeAgent(list: SubagentRun[], agent: SubagentRun) {
@@ -178,6 +206,8 @@ export function App() {
   });
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  // 正在自己发消息的会话：POST 流已经在处理事件，长连接别重复应用。
+  const driving = useRef<Set<string>>(new Set());
   const activeBySurface = useRef<{ agent: string | null; editor: string | null }>({ agent: null, editor: null });
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; session: Session } | null>(null);
   const [config, setConfig] = useState<Config | null>(null);
@@ -189,7 +219,12 @@ export function App() {
     const saved = localStorage.getItem("arca-mode");
     return saved === "ask" || saved === "auto" || saved === "approve" ? saved : "approve";
   });
+  const [drive, setDrive] = useState<Drive>(() => {
+    const saved = localStorage.getItem("arca-drive");
+    return saved === "task" || saved === "create" || saved === "plan" ? saved : "once";
+  });
   const savedModeOnBoot = useRef(localStorage.getItem("arca-mode"));
+  const savedDriveOnBoot = useRef(localStorage.getItem("arca-drive"));
   const [layout, setLayout] = useState<"chat" | "editor">(() =>
     localStorage.getItem("run-lite-layout") === "editor" ? "editor" : "chat",
   );
@@ -202,6 +237,8 @@ export function App() {
   const depthWrapRef = useRef<HTMLDivElement>(null);
   const [modeOpen, setModeOpen] = useState(false);
   const modeWrapRef = useRef<HTMLDivElement>(null);
+  const [driveOpen, setDriveOpen] = useState(false);
+  const driveWrapRef = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState("");
   const draftStore = useRef<Record<string, string>>((() => {
     try {
@@ -242,12 +279,14 @@ export function App() {
       return new Set<string>();
     }
   });
-  const [sideW, setSideW] = useState(() => readWidth("run-lite-side-w", 276));
+  const [sideW, setSideW] = useState(() => Math.max(320, readWidth("run-lite-side-w", 320)));
   const [dockW, setDockW] = useState(() => readWidth("run-lite-dock-w", 316));
   const [treeW, setTreeW] = useState(() => readWidth("run-lite-tree-w2", 280));
   const [agentW, setAgentW] = useState(() => readWidth("run-lite-agent-w2", 520));
+  const [wordmarkLeft, setWordmarkLeft] = useState<number | null>(null);
   const [treeKey, setTreeKey] = useState(0);
   const [picker, setPicker] = useState(false);
+  const [pickerAdd, setPickerAdd] = useState(false);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
@@ -262,6 +301,23 @@ export function App() {
   const skipTitle = useRef(false);
   const wasHome = useRef(false);
   const turns = useRef<Record<string, { startedAt: number; endedAt: number }>>({});
+  // 生成速度只统计真正在出字的时间：相邻两段文字到达的间隔累加（单段最多记 1.2s），
+  // 工具执行、等待批准、两轮模型之间的空档不算，所以比「整轮墙钟」更接近模型的 tok/s。
+  const gen = useRef<
+    Record<
+      string,
+      { last: number; active: number; ms: number; prompt: number; completion: number; cacheHit: number; cacheWrite: number }
+    >
+  >({});
+  const markGen = (sessionId: string) => {
+    const now = Date.now();
+    const track =
+      gen.current[sessionId] ??
+      (gen.current[sessionId] = { last: 0, active: 0, ms: 0, prompt: 0, completion: 0, cacheHit: 0, cacheWrite: 0 });
+    if (track.last > 0) track.active += Math.min(1200, Math.max(0, now - track.last));
+    else track.active += 120;
+    track.last = now;
+  };
 
   draftRef.current = draft;
   activeIdRef.current = activeId;
@@ -282,6 +338,32 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("arca-theme", theme);
   }, [theme]);
+
+  // 字标要对准左栏彩虹带的中轴：量一次真实位置，布局或栏宽变化时重算。
+  // 左栏太窄时，宁可稍微右移也不能压住窗口按钮。
+  useEffect(() => {
+    const measure = () => {
+      const rainbow = Array.from(document.querySelectorAll<HTMLElement>(".sess-rainbow")).find((el) => el.getClientRects().length > 0);
+      if (!rainbow) return;
+      const rect = rainbow.getBoundingClientRect();
+      const mark = document.querySelector<HTMLElement>(".titlebar .wordmark");
+      const traffic = document.querySelector<HTMLElement>(".tb-traffic");
+      const half = mark ? mark.getBoundingClientRect().width / 2 : 64;
+      const clear = traffic ? traffic.getBoundingClientRect().right + 10 + half : 0;
+      setWordmarkLeft(Math.round(Math.max(rect.x + rect.width / 2, clear) * 10) / 10);
+    };
+    measure();
+    const frame = requestAnimationFrame(measure);
+    const rainbow = Array.from(document.querySelectorAll<HTMLElement>(".sess-rainbow")).find((el) => el.getClientRects().length > 0);
+    const observer = rainbow ? new ResizeObserver(measure) : null;
+    observer?.observe(rainbow as HTMLElement);
+    window.addEventListener("resize", measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [layout, page, sideW, treeW, sideOpen, dockW]);
 
   useEffect(() => {
     const bridge = (globalThis as { desktop?: { onWindowState?: (callback: (state: { maximized?: boolean }) => void) => void } }).desktop;
@@ -316,6 +398,10 @@ export function App() {
   useEffect(() => {
     localStorage.setItem("arca-mode", mode);
   }, [mode]);
+
+  useEffect(() => {
+    localStorage.setItem("arca-drive", drive);
+  }, [drive]);
 
   useEffect(() => {
     localStorage.setItem("arca-side", sideOpen ? "open" : "closed");
@@ -386,6 +472,22 @@ export function App() {
       document.removeEventListener("keydown", escape);
     };
   }, [modeOpen]);
+
+  useEffect(() => {
+    if (!driveOpen) return;
+    const close = (event: PointerEvent) => {
+      if (driveWrapRef.current && !driveWrapRef.current.contains(event.target as Node)) setDriveOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDriveOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [driveOpen]);
 
   // 每个会话各留各的未发送草稿：切换对话、崩溃重启都能接上。
   useEffect(() => {
@@ -470,6 +572,10 @@ export function App() {
         if (!savedModeOnBoot.current) {
           const preset = nextConfig.modePresets.find((item) => item.id === nextConfig.defaultPreset);
           if (preset) setMode(preset.mode);
+        }
+        if (!savedDriveOnBoot.current) {
+          const preset = nextConfig.modePresets.find((item) => item.id === nextConfig.defaultPreset);
+          setDrive(preset?.drive ?? nextConfig.drive ?? "once");
         }
         if (nextUsage) setUsage(nextUsage);
         const withSurface = listed.map((item) => ({ ...item, surface: item.surface === "editor" ? "editor" as const : "agent" as const }));
@@ -584,7 +690,11 @@ export function App() {
   }, [armedDelete]);
 
   useEffect(() => {
-    if (page === "settings" && settingsSection === "usage") void refreshUsage();
+    if (page !== "settings" || settingsSection !== "usage") return;
+    void refreshUsage();
+    // 停在用量页时回合还在跑，隔几秒补拉一次，否则数字会一直停在进来那一刻。
+    const timer = window.setInterval(() => void refreshUsage(), 5000);
+    return () => window.clearInterval(timer);
   }, [page, settingsSection]);
 
   function stickToBottom() {
@@ -618,7 +728,14 @@ export function App() {
   paintRef.current = stickToBottom;
 
   function replaceSession(session: Session) {
-    setSessions((list) => list.map((item) => (item.id === session.id ? session : item)));
+    // 会话可能是 QQ 那边新开的，列表里还没有：就地插到最前面。
+    setSessions((list) => {
+      const at = list.findIndex((item) => item.id === session.id);
+      if (at < 0) return [session, ...list];
+      const next = list.slice();
+      next[at] = session;
+      return next;
+    });
   }
 
   async function refreshUsage() {
@@ -631,6 +748,7 @@ export function App() {
 
   function applyPreset(preset: ModePreset) {
     setMode(preset.mode);
+    setDrive(preset.drive ?? "once");
     const patch: {
       thinking?: boolean;
       temperature?: number | null;
@@ -932,7 +1050,7 @@ export function App() {
     let latest = startWidth;
     const move = (moveEvent: PointerEvent) => {
       const delta = which === "left" ? moveEvent.clientX - startX : startX - moveEvent.clientX;
-      const min = which === "left" ? 200 : 260;
+      const min = which === "left" ? 320 : 260;
       const max = which === "left" ? 440 : 560;
       latest = Math.round(Math.min(max, Math.max(min, startWidth + delta)));
       if (which === "left") setSideW(latest);
@@ -1055,6 +1173,90 @@ export function App() {
     }
   }
 
+  // 一条会话事件：自己发的流和后台长连接共用，正文/思考/工具卡片只维护一份。
+  function applyEvent(sessionId: string, event: string, data: Record<string, unknown>) {
+    if (event === "started") {
+      turns.current[sessionId] = { startedAt: Date.now(), endedAt: 0 };
+      gen.current[sessionId] = { last: 0, active: 0, ms: 0, prompt: 0, completion: 0, cacheHit: 0, cacheWrite: 0 };
+      begin(sessionId, String(data.assistantId));
+      replaceSession(data.session as Session);
+    } else if (event === "token") {
+      markGen(sessionId);
+      appendText(sessionId, String(data.text ?? ""));
+    } else if (event === "think") {
+      markGen(sessionId);
+      appendThink(sessionId, String(data.text ?? ""));
+    } else if (event === "tool") {
+      upsertTool(sessionId, data as unknown as ToolCard);
+    } else if (event === "subagent") {
+      const payload = data as unknown as SubagentRun & { toolId?: string; text?: string };
+      if (payload.id && payload.task) {
+        setSessions((list) =>
+          list.map((session) =>
+            session.id === sessionId ? { ...session, subagents: mergeAgent(session.subagents ?? [], payload) } : session,
+          ),
+        );
+      }
+      const liveNow = getLive(sessionId);
+      const tool = liveNow?.tools.find((item) => item.id === payload.toolId);
+      if (tool) upsertTool(sessionId, { ...tool, detail: String(payload.text ?? payload.detail ?? "") });
+    } else if (event === "goal") {
+      const goal = data as unknown as Goal;
+      setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, goal } : session)));
+    } else if (event === "context") {
+      const view = data as unknown as ContextView;
+      setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, context: view } : session)));
+    } else if (event === "plan") {
+      const steps = data.steps as PlanStep[];
+      setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, plan: steps } : session)));
+    } else if (event === "todos") {
+      const todos = data.todos as Todo[];
+      setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, todos } : session)));
+    } else if (event === "question") {
+      if (sessionId !== activeIdRef.current) return;
+      const pending = data as unknown as PendingQuestion;
+      setQuestion(pending.done ? null : pending);
+    } else if (event === "usage") {
+      const lastUsage = data as unknown as TurnUsage;
+      const track = gen.current[sessionId];
+      if (track) {
+        track.ms += Math.max(0, Number(lastUsage.ms ?? 0));
+        track.prompt += Math.max(0, Number(lastUsage.prompt ?? 0));
+        track.completion += Math.max(0, Number(lastUsage.completion ?? 0));
+        track.cacheHit += Math.max(0, Number(lastUsage.cacheHit ?? 0));
+        track.cacheWrite += Math.max(0, Number(lastUsage.cacheWrite ?? 0));
+      }
+      setSessions((list) =>
+        list.map((session) => (session.id === sessionId ? { ...session, lastUsage } : session)),
+      );
+    } else if (event === "status") {
+      const status = data.status as SessionStatus;
+      setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, status } : session)));
+    } else if (event === "warning") {
+      const warning = data as unknown as SessionWarning;
+      setSessions((list) =>
+        list.map((session) =>
+          session.id === sessionId
+            ? {
+                ...session,
+                lastWarning: warning,
+                warnings: [...(session.warnings ?? []), warning].slice(-20),
+              }
+            : session,
+        ),
+      );
+      setSendError("");
+    } else if (event === "error") {
+      if (sessionId !== activeIdRef.current) return;
+      setSendError(String(data.message ?? "运行失败"));
+    } else if (event === "done") {
+      if (turns.current[sessionId]) turns.current[sessionId].endedAt = Date.now();
+      clearLive(sessionId);
+      replaceSession(data.session as Session);
+      void refreshUsage();
+    }
+  }
+
   async function send(text = draft) {
     const content = text.trim();
     const outgoing = uploads;
@@ -1083,83 +1285,19 @@ export function App() {
     );
     stickRef.current = true;
     let started = false;
+    driving.current.add(sessionId);
     try {
       await streamMessage(
         sessionId,
         content,
         mode,
         (event, data) => {
-          if (event === "started") {
-            started = true;
-            turns.current[sessionId] = { startedAt: Date.now(), endedAt: 0 };
-            begin(sessionId, String(data.assistantId));
-            replaceSession(data.session as Session);
-          } else if (event === "token") {
-            appendText(sessionId, String(data.text ?? ""));
-          } else if (event === "think") {
-            appendThink(sessionId, String(data.text ?? ""));
-          } else if (event === "tool") {
-            upsertTool(sessionId, data as unknown as ToolCard);
-          } else if (event === "subagent") {
-            const payload = data as unknown as SubagentRun & { toolId?: string; text?: string };
-            if (payload.id && payload.task) {
-              setSessions((list) =>
-                list.map((session) =>
-                  session.id === sessionId ? { ...session, subagents: mergeAgent(session.subagents ?? [], payload) } : session,
-                ),
-              );
-            }
-            const liveNow = getLive(sessionId);
-            const tool = liveNow?.tools.find((item) => item.id === payload.toolId);
-            if (tool) upsertTool(sessionId, { ...tool, detail: String(payload.text ?? payload.detail ?? "") });
-          } else if (event === "goal") {
-            const goal = data as unknown as Goal;
-            setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, goal } : session)));
-          } else if (event === "context") {
-            const view = data as unknown as ContextView;
-            setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, context: view } : session)));
-          } else if (event === "plan") {
-            const steps = data.steps as PlanStep[];
-            setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, plan: steps } : session)));
-          } else if (event === "todos") {
-            const todos = data.todos as Todo[];
-            setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, todos } : session)));
-          } else if (event === "question") {
-            const pending = data as unknown as PendingQuestion;
-            setQuestion(pending.done ? null : pending);
-          } else if (event === "usage") {
-            const lastUsage = data as unknown as TurnUsage;
-            setSessions((list) =>
-              list.map((session) => (session.id === sessionId ? { ...session, lastUsage } : session)),
-            );
-          } else if (event === "status") {
-            const status = data.status as SessionStatus;
-            setSessions((list) => list.map((session) => (session.id === sessionId ? { ...session, status } : session)));
-          } else if (event === "warning") {
-            const warning = data as unknown as SessionWarning;
-            setSessions((list) =>
-              list.map((session) =>
-                session.id === sessionId
-                  ? {
-                      ...session,
-                      lastWarning: warning,
-                      warnings: [...(session.warnings ?? []), warning].slice(-20),
-                    }
-                  : session,
-              ),
-            );
-            setSendError("");
-          } else if (event === "error") {
-            setSendError(String(data.message ?? "运行失败"));
-          } else if (event === "done") {
-            if (turns.current[sessionId]) turns.current[sessionId].endedAt = Date.now();
-            clearLive(sessionId);
-            replaceSession(data.session as Session);
-            void refreshUsage();
-          }
+          if (event === "started") started = true;
+          applyEvent(sessionId, event, data);
         },
         controller.signal,
         outgoing.map((file) => file.id),
+        drive,
       );
     } catch (error) {
       const aborted = error instanceof DOMException && error.name === "AbortError";
@@ -1189,6 +1327,7 @@ export function App() {
       }
       if (!aborted) setSendError(error instanceof Error ? error.message : "发送失败");
     } finally {
+      driving.current.delete(sessionId);
       if (controllers.current.get(sessionId) === controller) controllers.current.delete(sessionId);
     }
   }
@@ -1197,12 +1336,12 @@ export function App() {
     if (activeId) controllers.current.get(activeId)?.abort();
   }
 
-  async function onDecide(approved: boolean) {
+  async function onDecide(approved: boolean, remember = false) {
     const tool = live?.tools.find((item) => item.state === "need_approval");
     if (!activeId || !tool || deciding) return;
     setDeciding(true);
     try {
-      await decide(activeId, tool.id, approved);
+      await decide(activeId, tool.id, approved, remember);
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "无法提交批准");
     } finally {
@@ -1217,6 +1356,24 @@ export function App() {
       window.setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1200);
     } catch {
       setSendError("复制没有成功");
+    }
+  }
+
+  function openPicker(add: boolean) {
+    setPickerAdd(add);
+    setPicker(true);
+  }
+
+  async function removeWorkspaceRoot(target: string) {
+    const current = config?.workspaces?.length ? config.workspaces : config ? [config.workspace] : [];
+    const next = current.filter((item) => item !== target);
+    if (next.length === current.length || !next.length) return;
+    try {
+      const saved = await saveConfig({ workspaces: next });
+      setConfig(saved);
+      setTreeKey((value) => value + 1);
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "拿不掉这个文件夹");
     }
   }
 
@@ -1243,8 +1400,9 @@ export function App() {
       );
       setActiveFile(rel);
     } catch (error) {
-      // 看着像文本其实是二进制时，退回到「用系统程序打开」。
-      setFiles((current) => [...current, { path: rel, kind: "binary", url: rawUrl(rel) }]);
+      // 看着像文本其实是二进制时，退回到「用系统程序打开」，并留下真正的原因。
+      const note = error instanceof Error ? error.message : "读不了这个文件。";
+      setFiles((current) => [...current, { path: rel, kind: "binary", url: rawUrl(rel), note }]);
       setActiveFile(rel);
       if (error instanceof Error && !/二进制|不是纯文本/.test(error.message)) setSendError(error.message);
     }
@@ -1266,6 +1424,14 @@ export function App() {
     try {
       if (file.kind === "web") await openExternal({ href: file.url });
       else await openExternal({ path: file.path });
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "没有打开成功");
+    }
+  }
+
+  async function openPathWithSystem(rel: string) {
+    try {
+      await openExternal({ path: rel });
     } catch (error) {
       setSendError(error instanceof Error ? error.message : "没有打开成功");
     }
@@ -1311,12 +1477,99 @@ export function App() {
   const hiddenId = live?.running ? live.assistantId : "";
   const visible = (active?.messages ?? []).filter((message) => message.id !== hiddenId);
   const filtered = agentSessions.filter((session) => session.title.toLowerCase().includes(query.trim().toLowerCase()));
+  const workspaceRoots = useMemo(
+    () =>
+      (config?.workspaces?.length ? config.workspaces : config ? [config.workspace] : []).map((path) => ({
+        path,
+        name: shortName(path),
+      })),
+    [config?.workspaces, config?.workspace],
+  );
   const home = !booting && !bootError && visible.length === 0 && !live?.running;
 
   useEffect(() => {
     if (wasHome.current && !home) boxRef.current?.focus();
     wasHome.current = home;
   }, [home]);
+
+  activeIdRef.current = activeId;
+
+  // 当前会话 + 正在跑/等批准的会话各挂一条长连接：QQ 那边的回合、别的窗口的回合都能即时看到。
+  const hubRef = useRef<Map<string, () => void>>(new Map());
+  const applyRef = useRef(applyEvent);
+  applyRef.current = applyEvent;
+  useEffect(() => {
+    const wanted = new Set<string>();
+    if (activeId) wanted.add(activeId);
+    for (const item of sessions) {
+      if (item.status === "running" || item.status === "attention") wanted.add(item.id);
+    }
+    for (const [id, close] of hubRef.current) {
+      if (!wanted.has(id)) {
+        close();
+        hubRef.current.delete(id);
+      }
+    }
+    for (const id of wanted) {
+      if (hubRef.current.has(id)) continue;
+      hubRef.current.set(
+        id,
+        sessionStream(id, (event, data) => {
+          if (event === "hello") {
+            const incoming = data.session as Session | undefined;
+            if (!incoming) return;
+            replaceSession(incoming);
+            // 中途订阅：这轮已经在跑了，把活动区接上，别等下一句才显示。
+            if (incoming.status === "running" && !getLive(incoming.id)) {
+              const last = [...incoming.messages].reverse().find((message) => message.role === "assistant");
+              if (last) begin(incoming.id, last.id);
+            }
+            return;
+          }
+          // 自己发的 POST 流正在处理这条会话，别重复应用。
+          if (driving.current.has(id)) return;
+          applyRef.current(id, event, data);
+        }),
+      );
+    }
+  }, [activeId, sessions]);
+
+  useEffect(
+    () => () => {
+      for (const close of hubRef.current.values()) close();
+      hubRef.current.clear();
+    },
+    [],
+  );
+
+  // 侧栏兜底轮询：QQ 新开的会话、错过的收尾都能自己冒出来。
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const listed = await listSessions();
+        setSessions((current) => {
+          const known = new Set(current.map((item) => item.id));
+          const fresh = listed.filter((item) => !known.has(item.id));
+          const merged = current.map((item) => {
+            const next = listed.find((entry) => entry.id === item.id);
+            if (!next) return item;
+            if (driving.current.has(item.id) || getLive(item.id)) {
+              // 本地正在跑：正文等 done 事件，这里只纠正状态和标题。
+              return item.status === next.status && item.title === next.title && item.updatedAt === next.updatedAt
+                ? item
+                : { ...item, status: next.status, title: next.title, updatedAt: next.updatedAt };
+            }
+            return next;
+          });
+          return [...fresh, ...merged];
+        });
+      } catch {
+        // 轮询失败不打扰用户，下一轮再试。
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const composer = (
     <form
@@ -1412,6 +1665,7 @@ export function App() {
             onClick={() => {
               setModelOpen(false);
               setDepthOpen(false);
+              setDriveOpen(false);
               setModeOpen((value) => !value);
             }}
           >
@@ -1441,6 +1695,42 @@ export function App() {
             </div>
           )}
         </div>
+        <div className="drive-wrap" ref={driveWrapRef}>
+          <button
+            className="hint drive-trigger"
+            type="button"
+            data-drive={drive}
+            aria-expanded={driveOpen}
+            aria-label={`工作模式：${drives.find(([value]) => value === drive)?.[1] ?? drive}`}
+            title="工作模式：决定这一轮说完之后要不要自己接着做"
+            onClick={() => {
+              setModelOpen(false);
+              setDepthOpen(false);
+              setModeOpen(false);
+              setDriveOpen((value) => !value);
+            }}
+          >
+            {drives.find(([value]) => value === drive)?.[1] ?? drive}
+          </button>
+          {driveOpen && (
+            <div className="mode-pop drive-pop" role="dialog" aria-label="工作模式">
+              {drives.map(([value, label, tip]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={drive === value}
+                  onClick={() => {
+                    setDrive(value);
+                    setDriveOpen(false);
+                  }}
+                >
+                  <strong>{label}</strong>
+                  <small>{tip}</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <div className="model-wrap" ref={modelWrapRef}>
           <button
             className="hint model"
@@ -1450,6 +1740,7 @@ export function App() {
             onClick={() => {
               if (!config) return;
               setDepthOpen(false);
+              setDriveOpen(false);
               setModelOpen((value) => !value);
             }}
           >
@@ -1574,6 +1865,9 @@ export function App() {
                     </span>
                   ))}
                 </div>
+                {config?.provider === "openai" && !/^(o[1-9]|gpt-5)/i.test(config.wireModel ?? "") && (
+                  <small className="depth-note">这个模型不接受推理档位，调了也不会改变请求；换 o 系列或 gpt-5 才生效。</small>
+                )}
                 <TemperatureControl value={config?.temperature ?? null} onCommit={chooseTemperature} />
               </div>
             );
@@ -1584,6 +1878,8 @@ export function App() {
             session={active}
             startedAt={turn?.startedAt}
             endedAt={turn?.endedAt}
+            genMs={gen.current[active.id]?.active}
+            turnUsage={gen.current[active.id]}
             onOpenUsage={() => {
               setSettingsSection("usage");
               setPage("settings");
@@ -1626,13 +1922,15 @@ export function App() {
           "--dock-w": `${dockW}px`,
           "--tree-w": `${treeW}px`,
           "--agent-w": `${agentW}px`,
+          "--wm-left": wordmarkLeft === null ? undefined : `${wordmarkLeft}px`,
         } as CSSProperties
       }
     >
       <TitleBar
         onToggleSide={() => setSideOpen((open) => !open)}
+        onToggleLayout={() => switchLayout(layout === "chat" ? "editor" : "chat")}
         layout={layout}
-        onLayout={switchLayout}
+        sideOpen={sideOpen}
       />
       {warning && active ? (
         <div className="warn-bar" data-kind={warning.kind} role="alert">
@@ -1694,6 +1992,17 @@ export function App() {
         </div>
       ) : null}
       <div className="work">
+        {!sideOpen && (
+          <button
+            className="side-reopen-btn"
+            type="button"
+            title="展开侧栏"
+            aria-label="展开侧栏"
+            onClick={() => setSideOpen(true)}
+          >
+            <PanelIcon />
+          </button>
+        )}
         <div className="grip" data-grip="left" role="separator" aria-label="调整侧栏宽度" onPointerDown={(event) => dragGrip(event, "left")} />
         <div className="grip" data-grip="right" role="separator" aria-label="调整工作台宽度" onPointerDown={(event) => dragGrip(event, "right")} />
         {layout === "editor" && (
@@ -1703,15 +2012,26 @@ export function App() {
           </>
         )}
         <aside className="sidebar" inert={sideOpen ? undefined : true} aria-label="侧栏">
+          <div className="side-brand">
+            <div className="sess-rainbow" aria-hidden="true">
+              {Array.from({ length: 26 }, (_, index) => (
+                <i key={index} style={{ "--i": index } as CSSProperties} />
+              ))}
+            </div>
+          </div>
           {layout === "editor" ? (
             <div className="editor-tree">
               <div className="sessions-head">
                 <span className="section-label">文件夹</span>
-                <div className="sessions-acts">
-                  <button className="text-button" type="button" onClick={() => switchLayout("chat")}>
-                    返回
-                  </button>
-                </div>
+                <button
+                  className="side-panel-btn"
+                  type="button"
+                  title="收起侧栏"
+                  aria-label="收起侧栏"
+                  onClick={() => setSideOpen(false)}
+                >
+                  <PanelIcon />
+                </button>
               </div>
               <div className="editor-convo">
                 <select
@@ -1739,13 +2059,15 @@ export function App() {
               {config ? (
                 <div className="editor-tree-body">
                   <WorkspaceTree
-                    root={config.workspace}
+                    roots={workspaceRoots}
                     refreshKey={treeKey}
-                    onOpen={(rel) => void openFile(rel)}
+                    onOpen={(abs) => void openFile(abs)}
                     onPick={insertRead}
-                    onSwitch={() => setPicker(true)}
+                    onSwitch={() => openPicker(false)}
+                    onAdd={() => openPicker(true)}
+                    onRemove={(target) => void removeWorkspaceRoot(target)}
                     onRefresh={() => setTreeKey((value) => value + 1)}
-                    dotColor={config ? workspaceColor(config.workspace) : undefined}
+                    dotColorOf={(target) => workspaceColor(target)}
                   />
                 </div>
               ) : (
@@ -1754,29 +2076,40 @@ export function App() {
             </div>
           ) : (
           <div className="sessions-block">
-            <div className="sess-rainbow" aria-hidden="true">
-              {Array.from({ length: 26 }, (_, index) => (
-                <i key={index} style={{ "--i": index } as CSSProperties} />
-              ))}
-            </div>
-            <div className="sessions-head">
-              <span className="section-label">会话</span>
-              <div className="sessions-acts">
-                <button className="sess-new" type="button" onClick={() => void create()}>
-                  <i aria-hidden>＋</i>
-                  <span>新对话</span>
-                </button>
+              <div className="sessions-head">
+                <span className="section-label">会话</span>
+                <div className="sessions-acts">
+                  <button className="sess-new" type="button" onClick={() => void create()}>
+                    <i aria-hidden>＋</i>
+                    <span>新对话</span>
+                  </button>
+                  <button
+                    className="sess-ws"
+                    type="button"
+                    title="新建工作区"
+                    aria-label="新建工作区"
+                    onClick={() => setPicker(true)}
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        d="M4.5 4.9h4.3l1.8 2h6.8a2 2 0 0 1 2 2v3.4H2.5V6.9a2 2 0 0 1 2-2Z"
+                        fill="currentColor"
+                        opacity="0.42"
+                      />
+                      <path d="M2.5 9.6h.1l1.8 2h8.4l1.9-2h4.9a2 2 0 0 1 2 2v6.3a2 2 0 0 1-2 2H4.5a2 2 0 0 1-2-2Z" fill="currentColor" />
+                    </svg>
+                  </button>
+                </div>
                 <button
-                  className="sess-ws"
+                  className="side-panel-btn"
                   type="button"
-                  title="新建工作区"
-                  aria-label="新建工作区"
-                  onClick={() => setPicker(true)}
+                  title="收起侧栏"
+                  aria-label="收起侧栏"
+                  onClick={() => setSideOpen(false)}
                 >
-                  <FolderIcon />
+                  <PanelIcon />
                 </button>
               </div>
-            </div>
             <label className="sess-search">
               <svg className="sess-search-icon" viewBox="0 0 16 16" aria-hidden="true">
                 <circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -1790,7 +2123,7 @@ export function App() {
               />
             </label>
             <div className="session-scroll mini">
-              {groupSessions(filtered).map((group) => (
+              {groupSessions(filtered, config?.qq?.workspace ?? "").map((group) => (
                 <section className="ws-group" key={group.workspace || "none"}>
                   <div className="ws-head-row">
                   <button
@@ -1802,7 +2135,11 @@ export function App() {
                     title={group.workspace || "未关联工作区"}
                     onClick={() => toggleFold(group.workspace)}
                   >
-                    <i className="ws-dot" style={{ background: workspaceColor(group.workspace) }} aria-hidden />
+                    {group.qq ? (
+                      <QqMark />
+                    ) : (
+                      <i className="ws-dot" style={{ background: workspaceColor(group.workspace) }} aria-hidden />
+                    )}
                     <span className="ws-name">{group.label}</span>
                     <svg className="chev" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                       <path d="M3 1.5L6.5 5L3 8.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
@@ -1864,6 +2201,7 @@ export function App() {
                           <StatusLamp status={session.status} />
                           <span className="session-copy">
                             <span>{session.title}</span>
+                            {session.channel === "qq" && <em className="session-qq">QQ</em>}
                           </span>
                           <small className="session-time">{relative(session.updatedAt)}</small>
                         </button>
@@ -1993,18 +2331,10 @@ export function App() {
                       <h1>{greeting()}</h1>
                       {sendError && <p className="banner">{sendError}</p>}
                       {composer}
-                      <div className="prompts">
-                        {prompts.map((prompt) => (
-                          <button key={prompt} type="button" className="prompt" onClick={() => void send(prompt)}>
-                            {prompt}
-                          </button>
-                        ))}
-                      </div>
                     </div>
                   )}
                   {visible.map((message) => (
                     <article key={message.id} className={`message settled ${message.role}${message.shadowed ? " shadowed" : ""}`}>
-                      {message.role === "assistant" && <ProcessGroup tools={message.tools} onOpenFile={(path) => void openFile(path)} />}
                       {message.thinking ? <Think text={message.thinking} /> : null}
                       {message.shadowed ? (
                         <details className="folded">
@@ -2022,15 +2352,14 @@ export function App() {
                           ) : null}
                         </>
                       )}
+                      {message.role === "assistant" && <ProcessGroup tools={message.tools} onOpenFile={(path) => void openFile(path)} />}
                       {message.role === "assistant" && !message.shadowed && touchedFiles(message.tools).length > 0 && (
-                        <div className="touched">
-                          <span>文件</span>
-                          {touchedFiles(message.tools).map((path) => (
-                            <button key={path} type="button" title={path} onClick={() => void openFile(path)}>
-                              {path.split("/").pop()}
-                            </button>
-                          ))}
-                        </div>
+                        <TouchedFiles
+                          paths={touchedFiles(message.tools)}
+                          mode={config?.fileOpen ?? "builtin"}
+                          onOpen={(path) => void openFile(path)}
+                          onSystem={(path) => void openPathWithSystem(path)}
+                        />
                       )}
                       {message.role === "assistant" && message.content && !message.shadowed && (
                         <button className="copy" type="button" onClick={() => void copyText(message.id, message.content)}>
@@ -2041,15 +2370,15 @@ export function App() {
                   ))}
                   {live?.running && activeId && (
                     <article className="message assistant">
+                      <LiveThink sessionId={activeId} paintRef={paintRef} />
+                      <LiveText sessionId={activeId} paintRef={paintRef} />
                       <ProcessGroup
                         tools={live.tools}
                         running
                         deciding={deciding}
-                        onDecide={(approved) => void onDecide(approved)}
+                        onDecide={(approved, remember) => void onDecide(approved, remember)}
                         onOpenFile={(path) => void openFile(path)}
                       />
-                      <LiveThink sessionId={activeId} paintRef={paintRef} />
-                      <LiveText sessionId={activeId} paintRef={paintRef} />
                     </article>
                   )}
                 </div>
@@ -2140,11 +2469,13 @@ export function App() {
                     config ? (
                       <div className="dock-tree">
                         <WorkspaceTree
-                          root={config.workspace}
+                          roots={workspaceRoots}
                           refreshKey={treeKey}
-                          onOpen={(rel) => void openFile(rel)}
+                          onOpen={(abs) => void openFile(abs)}
                           onPick={insertRead}
-                          onSwitch={() => setPicker(true)}
+                          onSwitch={() => openPicker(false)}
+                          onAdd={() => openPicker(true)}
+                          onRemove={(target) => void removeWorkspaceRoot(target)}
                           onRefresh={() => setTreeKey((value) => value + 1)}
                         />
                       </div>
@@ -2156,6 +2487,7 @@ export function App() {
                       view={active?.context}
                       messages={active?.messages ?? []}
                       sessionId={active?.id ?? ""}
+                      engineOn={config?.engine === "bili"}
                       onRestore={(id) => void restoreBlock(id)}
                       onHandoff={(full) => handoffToNewSession(full)}
                     />
@@ -2224,12 +2556,13 @@ export function App() {
       {picker && config && (
         <WorkspacePicker
           config={config}
+          mode={pickerAdd ? "add" : "switch"}
           onClose={() => setPicker(false)}
           onChanged={(next) => {
             setConfig(next);
             setTreeKey((value) => value + 1);
             setPicker(false);
-            void openWorkspace(next.workspace, { saved: true });
+            if (!pickerAdd) void openWorkspace(next.workspace, { saved: true });
           }}
         />
       )}
@@ -2286,11 +2619,15 @@ function StatsMeter({
   session,
   startedAt,
   endedAt,
+  genMs = 0,
+  turnUsage,
   onOpenUsage,
 }: {
   session: Session;
   startedAt?: number;
   endedAt?: number;
+  genMs?: number;
+  turnUsage?: { prompt: number; completion: number; cacheHit: number; cacheWrite: number; ms?: number };
   onOpenUsage: () => void;
 }) {
   const running = session.status === "running";
@@ -2321,18 +2658,40 @@ function StatsMeter({
   }, [open]);
 
   const live = running ? getLive(session.id) : undefined;
-  const last = [...session.messages].reverse().find((message) => message.role === "assistant");
-  const out = running ? estimateTokens(live?.text) : estimateTokens(last?.content);
-  const think = running ? estimateTokens(live?.thinking) : estimateTokens(last?.thinking);
+  // 一轮里可能有多次工具往返；「本轮」要把这轮所有助手消息加起来，不能只看最后一条。
+  const lastUserIndex = session.messages.reduce((found, message, index) => (message.role === "user" ? index : found), -1);
+  // 把这条用户消息本身也算进「本轮」，否则重载后的历史轮次输入会显示成 0。
+  const turnMessages = lastUserIndex >= 0 ? session.messages.slice(lastUserIndex) : session.messages;
+  let out = 0;
+  let think = 0;
+  for (const message of turnMessages) {
+    if (message.role !== "assistant") continue;
+    out += estimateTokens(message.content);
+    think += estimateTokens(message.thinking);
+  }
+  if (running) {
+    out += estimateTokens(live?.text);
+    think += estimateTokens(live?.thinking);
+  }
   const totals = useMemo(() => summarize(session.messages), [session.messages]);
   const started = startedAt ?? 0;
   const stopped = endedAt && endedAt > 0 ? endedAt : running ? Date.now() : started;
   const seconds = started ? Math.max(0, (stopped - started) / 1000) : 0;
-  const speed = seconds > 0.4 && out + think > 0 ? (out + think) / seconds : 0;
-  const pressure = Math.round((session.context?.pressure ?? 0) * 100);
-  const used = session.context?.visibleTokens ?? 0;
-  const limit = session.context?.limit ?? 0;
+  // 服务端测得出字毫秒时优先用它；老版本服务端没有 ms 才退回按事件间隔累加。
+  const active = ((turnUsage?.ms ?? 0) > 200 ? turnUsage?.ms ?? 0 : genMs) / 1000;
+  // 优先用接口回来的真实 output token（含思考），没有（老会话/本地模式）才退回估算。
+  const completion = turnUsage?.completion ?? 0;
+  const tokens = completion > 0 ? completion : out + think;
+  const speed = active > 0.3 && tokens > 0 ? tokens / active : 0;
+  const units = session.context ?? null;
   const usage = session.lastUsage;
+  const inputEstimate = turnMessages.reduce(
+    (sum, message) => sum + (message.role === "user" ? estimateTokens(message.content) : 0),
+    0,
+  );
+  const pressure = Math.round((units?.pressure ?? 0) * 100);
+  const used = units?.visibleTokens ?? 0;
+  const limit = units?.limit ?? 0;
 
   return (
     <div className="stats-wrap" ref={wrapRef}>
@@ -2363,29 +2722,58 @@ function StatsMeter({
         <div className="stats-pop" role="dialog" aria-label="用量明细">
           <div className="sp-head">
             <b>本轮用量</b>
-            <span>{running ? "进行中" : "已完成"} · {seconds.toFixed(1)}s</span>
+            <span>
+              {running ? "进行中" : started ? "已完成" : "未计时"}
+              {started ? ` · ${seconds.toFixed(1)}s` : ""}
+            </span>
           </div>
           <dl className="sp-list">
-            <div className="sp-row">
-              <dt>输出 / 思考</dt>
-              <dd>{out} / {think}</dd>
-            </div>
             <div className="sp-row">
               <dt>速度</dt>
               <dd>{formatSpeed(speed)} tok/s</dd>
             </div>
             <div className="sp-row">
-              <dt>会话累计</dt>
-              <dd>↑{formatTokens(totals.input)} ↓{formatTokens(totals.output)} 思考 {formatTokens(totals.thinking)}</dd>
+              <dt>接口 / 整轮</dt>
+              <dd>{active > 0.3 ? `${active.toFixed(1)}s` : "—"} / {started ? `${seconds.toFixed(1)}s` : "—"}</dd>
             </div>
             <div className="sp-row">
-              <dt>上下文</dt>
-              <dd>{used} / {limit} · {pressure}%</dd>
+              <dt>输入</dt>
+              <dd>{turnUsage?.prompt ? formatTokens(turnUsage.prompt) : inputEstimate ? `≈${formatTokens(inputEstimate)}` : "—"}</dd>
+            </div>
+            {turnUsage && turnUsage.prompt > 0 && (
+              <div className="sp-row sp-sub">
+                <dt>缓存读 / 写</dt>
+                <dd>{formatTokens(turnUsage.cacheHit)} / {formatTokens(turnUsage.cacheWrite)}</dd>
+              </div>
+            )}
+            <div className="sp-row">
+              <dt>输出</dt>
+              <dd>{formatTokens(tokens)}</dd>
+            </div>
+            {(!turnUsage?.completion || (think > 0 && think <= tokens)) && think > 0 && (
+              <div className="sp-row sp-sub">
+                <dt title="接口只返回输出总数；没有接口数据时按正文估算">其中思考</dt>
+                <dd>≈{formatTokens(think)}</dd>
+              </div>
+            )}
+            <div className="sp-group">会话累计</div>
+            <div className="sp-row">
+              <dt title="按消息正文估算，不含系统提示与工具定义">输入 / 输出</dt>
+              <dd>{formatTokens(totals.input)} / {formatTokens(totals.output)}</dd>
+            </div>
+            <div className="sp-row">
+              <dt title="按消息正文估算，不含系统提示与工具定义">思考（估）</dt>
+              <dd>{formatTokens(totals.thinking)}</dd>
+            </div>
+            <div className="sp-group">上下文</div>
+            <div className="sp-row">
+              <dt>已用</dt>
+              <dd>{formatTokens(used)} / {formatTokens(limit)} · {pressure}%</dd>
             </div>
             {usage && (
-              <div className="sp-row">
-                <dt>接口返回</dt>
-                <dd>{usage.prompt} → {usage.completion} · 缓存 {usage.cacheHit ?? 0}</dd>
+              <div className="sp-row sp-sub">
+                <dt title="多次工具往返时是最后一轮的接口数据">末轮接口</dt>
+                <dd>↑{formatTokens(usage.prompt)} · ↓{formatTokens(usage.completion)}</dd>
               </div>
             )}
           </dl>
@@ -2436,8 +2824,8 @@ function LiveThink({ sessionId, paintRef }: { sessionId: string; paintRef: RefOb
   }, [sessionId, paintRef]);
   return (
     <div className="live-status">
-      <i className="live-dot" aria-hidden="true" />
-      <span className="live-label">正在分析请求</span>
+      <Mosaic size={8} cell={2} label="正在思考" />
+      <span className="live-label">正在深度思考</span>
       <span className="live-sep" aria-hidden="true">·</span>
       <span className="live-line" ref={line} />
     </div>
@@ -2452,6 +2840,164 @@ function touchedFiles(tools: ChatMessage["tools"]) {
         .map((tool) => tool.file as string),
     ),
   ];
+}
+
+// 文件徽标：和系统里一致的类型色，第一眼就能分出 Word / 表格 / 代码 / 图片。
+const BADGES: Array<{ test: RegExp; text: string; bg: string; fg: string }> = [
+  { test: /\.(docx?|rtf)$/i, text: "W", bg: "#2b579a", fg: "#ffffff" },
+  { test: /\.(xlsx?|csv)$/i, text: "X", bg: "#217346", fg: "#ffffff" },
+  { test: /\.(pptx?)$/i, text: "P", bg: "#d24726", fg: "#ffffff" },
+  { test: /\.pdf$/i, text: "PDF", bg: "#c0392b", fg: "#ffffff" },
+  { test: /\.(md|markdown|mdx)$/i, text: "MD", bg: "#3b4048", fg: "#ffffff" },
+  { test: /\.(ts|tsx)$/i, text: "TS", bg: "#3178c6", fg: "#ffffff" },
+  { test: /\.(js|jsx|mjs|cjs)$/i, text: "JS", bg: "#f0db4f", fg: "#3a3300" },
+  { test: /\.json$/i, text: "{}", bg: "#8a6d3b", fg: "#ffffff" },
+  { test: /\.html?$/i, text: "H", bg: "#e34f26", fg: "#ffffff" },
+  { test: /\.(css|scss|less)$/i, text: "#", bg: "#2965f1", fg: "#ffffff" },
+  { test: /\.py$/i, text: "PY", bg: "#3572a5", fg: "#ffffff" },
+  { test: /\.(sh|bash|ps1|bat|cmd)$/i, text: ">_", bg: "#4b5563", fg: "#ffffff" },
+  { test: /\.(png|jpe?g|webp|gif|svg|ico|bmp)$/i, text: "IMG", bg: "#7c5cbf", fg: "#ffffff" },
+  { test: /\.(zip|rar|7z|tar|gz)$/i, text: "ZIP", bg: "#6b7280", fg: "#ffffff" },
+  { test: /\.(txt|log|ya?ml|toml|ini|env)$/i, text: "TXT", bg: "#57606a", fg: "#ffffff" },
+];
+
+function fileBadge(name: string) {
+  const hit = BADGES.find((badge) => badge.test.test(name));
+  if (hit) return hit;
+  const ext = name.includes(".") ? (name.split(".").pop() ?? "").toUpperCase() : "";
+  return { text: ext.slice(0, 3) || "FILE", bg: "#6b7280", fg: "#ffffff" };
+}
+
+// 一轮里被写到的文件：整行卡片，和上面的「过程」条一样铺满，名字下面给出所在目录。
+const INTERMEDIATE_PATH = /(^|\/)(tools|scripts|script|tmp|temp|\.tmp|\.cache|notes?|scratch|node_modules|dist|build|vendor)\//i;
+const INTERMEDIATE_EXT = /\.(ps1|psm1|sh|bash|bat|cmd|tmp|bak|log|lock)$/i;
+
+function splitTouched(files: string[]) {
+  const core = files.filter((path) => !INTERMEDIATE_PATH.test(path) && !INTERMEDIATE_EXT.test(path));
+  const rest = files.filter((path) => !core.includes(path));
+  return { core, rest };
+}
+
+function TouchedFiles({
+  paths,
+  mode,
+  onOpen,
+  onSystem,
+}: {
+  paths: string[];
+  mode: "builtin" | "system" | "ask";
+  onOpen: (path: string) => void;
+  onSystem: (path: string) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [copied, setCopied] = useState("");
+  const { core, rest } = splitTouched(paths);
+  const shown = showAll ? [...core, ...rest] : core.slice(0, 5);
+  const hiddenCore = core.length - shown.length;
+
+  useEffect(() => {
+    if (!menuFor) return;
+    const close = () => setMenuFor(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuFor(null);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuFor]);
+
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      setCopied(path);
+      window.setTimeout(() => setCopied((value) => (value === path ? "" : value)), 1200);
+    } catch {
+      setCopied("");
+    }
+  }
+
+  const render = (path: string) => {
+    const name = path.split("/").pop() ?? path;
+    const dir = path.slice(0, Math.max(0, path.length - name.length - 1));
+    const badge = fileBadge(name);
+    const intermediate = INTERMEDIATE_PATH.test(path) || INTERMEDIATE_EXT.test(path);
+    const primary = () => {
+      if (mode === "system") onSystem(path);
+      else if (mode === "ask") setMenuFor((value) => (value === path ? null : path));
+      else onOpen(path);
+    };
+    const hint = mode === "system" ? "用系统默认程序打开" : mode === "ask" ? "选择打开方式" : "在编辑器打开";
+    return (
+      <div className="file-card-row" key={path}>
+        <button
+          type="button"
+          className="file-card"
+          data-intermediate={intermediate ? "true" : "false"}
+          title={`${hint} ${path}`}
+          onClick={primary}
+        >
+          <b className="file-badge" style={{ background: badge.bg, color: badge.fg }} aria-hidden="true">
+            {badge.text}
+          </b>
+          <span className="file-card-body">
+            <b title={name}>{name}</b>
+            <small title={dir || "工作区根目录"}>{dir || "工作区根目录"}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          className="file-card-more"
+          aria-label={`选择 ${name} 的打开方式`}
+          aria-expanded={menuFor === path}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            setMenuFor((value) => (value === path ? null : path));
+          }}
+        >
+          <span className="file-card-open" aria-hidden="true">
+            <svg viewBox="0 0 16 16">
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        </button>
+        {menuFor === path && (
+          <div className="file-card-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
+            <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onOpen(path); }}>
+              在编辑器中打开
+            </button>
+            <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onSystem(path); }}>
+              用系统默认程序打开
+            </button>
+            <button type="button" role="menuitem" onClick={() => void copyPath(path)}>
+              {copied === path ? "已复制路径" : "复制相对路径"}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+  return (
+    <div className="touched">
+      <div className="touched-head">
+        <span>核心文件</span>
+        <i>{core.length}</i>
+        {rest.length > 0 && <em>中间产物 {rest.length} 个收在「过程」里</em>}
+      </div>
+      <div className="touched-list">
+        {shown.map(render)}
+        {(hiddenCore > 0 || (rest.length > 0 && !showAll)) && (
+          <button type="button" className="touched-more" onClick={() => setShowAll((value) => !value)}>
+            {showAll ? "收起来" : `展开全部 ${paths.length} 个`}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function warningTitle(kind: SessionWarning["kind"]) {
@@ -2471,6 +3017,11 @@ function statusText(status?: SessionStatus) {
   if (status === "error") return "出错了";
   if (status === "interrupted") return "已中断";
   return "空闲";
+}
+
+// QQ 企鹅：侧栏里 QQ 通道的工作区用这个换掉色点（图在 shell/public/brand/qq.png）。
+function QqMark() {
+  return <img className="ws-qq" src="/brand/qq.png" alt="QQ 通道" draggable={false} />;
 }
 
 function StatusLamp({ status }: { status?: SessionStatus }) {

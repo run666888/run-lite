@@ -14,6 +14,8 @@ export type OpenFile = {
   text?: string;
   saved?: string;
   url?: string;
+  /** 打不开时留给用户看的一句原因，别拿「不是纯文本」糊弄人 */
+  note?: string;
 };
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|ico|avif|svg)$/i;
@@ -316,9 +318,11 @@ function PreviewBody({
   return (
     <div className="preview-fallback">
       <p className="dock-empty">
-        {file.kind === "office"
-          ? "Office 文档、压缩包这类文件不在这里拆开，交给系统里装好的程序打开最稳。"
-          : "这个文件不是纯文本，先交给系统程序打开。"}
+        {file.note
+          ? file.note
+          : file.kind === "office"
+            ? "Office 文档、压缩包这类文件不在这里拆开，交给系统里装好的程序打开最稳。"
+            : "这个文件不是纯文本，先交给系统程序打开。"}
       </p>
       <button className="ghost" type="button" onClick={() => onOpenExternal(file)}>
         用系统程序打开

@@ -18,7 +18,7 @@
 }
 
 .app {
-  --side-w: 276px;
+  --side-w: 320px;
   --dock-w: 316px;
 }
 
@@ -836,9 +836,21 @@
   background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 
-/* 文字栏跟着窗口走：窄屏收边，宽屏放开，但别长到读不动 */
+/* 文字栏跟着窗口走：左右留白按容器 4% 收缩（24~56px），再按屏宽分档放开上限 */
 .column {
-  width: min(calc(100% - 48px), clamp(560px, 58vw, 1040px));
+  width: calc(100% - 2 * clamp(24px, 4%, 56px));
+  max-width: 1120px;
+}
+@media (min-width: 1500px) {
+  .column { max-width: 1240px; }
+}
+@media (min-width: 1800px) {
+  .column { max-width: 1360px; }
+}
+/* 正文默认被 .md-body 的 820px 卡住，所以看起来比过程条窄；聊天里的正文放开到整列 */
+.message .md-body {
+  max-width: none;
+  margin: 0;
 }
 .prose,
 .message .md,
@@ -955,14 +967,27 @@
   display: flex;
   align-items: center;
   gap: 1px;
-  padding-left: 14px;
-  border-radius: 0 8px 8px 0;
-  background: color-mix(in srgb, var(--ink) 6%, var(--sidebar));
-  box-shadow: -6px 0 8px -5px color-mix(in srgb, var(--ink) 6%, var(--sidebar));
+  padding-left: 6px;
+  border-radius: 8px;
+  background: none;
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
+/* 行尾操作不再用一块色底压在标题和标签上：正文固定让出这条 gutter */
+.session-main { padding-right: 60px; }
+/* 时间仍贴在行尾：绝对定位回右侧，不再被 60px 留白挤到标题前面 */
+.session-time {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin-left: 0;
+  pointer-events: none;
+}
+.session:focus-within .session-time { opacity: 0; }
+/* 删除二次确认时操作条会强制常显，时间同步让位 */
+.session:has(.session-acts .quiet[data-armed="true"]) .session-time { opacity: 0; }
 .session:hover .session-acts,
 .session:focus-within .session-acts,
 .session-acts:has(.quiet[data-armed="true"]) {
@@ -976,14 +1001,14 @@
   place-items: center;
   border: 0;
   background: transparent;
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--muted);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
 }
 .session-acts button:hover {
-  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
   color: var(--ink);
 }
 .session-acts .quiet {

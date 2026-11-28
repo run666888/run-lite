@@ -18,7 +18,8 @@ function cleanTool(raw) {
     id,
     name,
     description,
-    risk: raw?.risk === "write" ? "write" : "read",
+    // 未知或没填的 risk 一律当写操作：宁可多问一句，也不能让插件自称只读。
+    risk: raw?.risk === "read" ? "read" : "write",
     parameters,
     planLabel: text(raw?.planLabel, 12) || name,
     preview(args) {

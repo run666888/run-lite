@@ -39,10 +39,12 @@ function crumbs(full: string) {
 
 export function WorkspacePicker({
   config,
+  mode = "switch",
   onClose,
   onChanged,
 }: {
   config: Config;
+  mode?: "switch" | "add";
   onClose: () => void;
   onChanged: (config: Config) => void;
 }) {
@@ -87,12 +89,24 @@ export function WorkspacePicker({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const added = config.workspaces?.length ? config.workspaces : [config.workspace];
+  const same = (left: string, right: string) =>
+    left.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() ===
+    right.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
   async function choose(destination: string) {
     if (busy) return;
+    if (mode === "add" && added.some((item) => same(item, destination))) {
+      setError("这个文件夹已经在列表里了。");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      const next = await saveConfig({ workspace: destination });
+      const next =
+        mode === "add"
+          ? await saveConfig({ workspaces: [...added, destination] })
+          : await saveConfig({ workspace: destination });
       setRecent(rememberWorkspace(next.workspace));
       onChanged(next);
     } catch (error) {
@@ -131,7 +145,7 @@ export function WorkspacePicker({
     <div className="ws-backdrop" role="presentation" onClick={onClose}>
       <div className="ws-pop" role="dialog" aria-modal="true" aria-label="选择工作区" onClick={(event) => event.stopPropagation()}>
         <header>
-          <strong>工作区</strong>
+          <strong>{mode === "add" ? "再挂一个文件夹" : "工作区"}</strong>
           <div className="ws-head-acts">
             <button className="text-button" type="button" onClick={() => setCreating((value) => !value)}>
               新建文件夹
@@ -241,8 +255,21 @@ export function WorkspacePicker({
           <button className="ghost" type="button" onClick={onClose}>
             取消
           </button>
-          <button className="primary" type="button" disabled={busy || target === config.workspace} onClick={() => void choose(target)}>
-            {busy ? "切换中" : target === config.workspace ? "当前工作区" : "用这个文件夹"}
+          <button
+            className="primary"
+            type="button"
+            disabled={busy || (mode === "switch" && target === config.workspace)}
+            onClick={() => void choose(target)}
+          >
+            {busy
+              ? mode === "add"
+                ? "正在添加"
+                : "切换中"
+              : mode === "add"
+                ? "把这个文件夹挂上"
+                : target === config.workspace
+                  ? "当前工作区"
+                  : "用这个文件夹"}
           </button>
         </footer>
       </div>

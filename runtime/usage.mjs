@@ -63,6 +63,9 @@ export function messageTokens(message) {
 }
 
 function agentTokens(agent) {
+  // 有接口返回的真实用量就用真实的；拿不到（本地意图直达）才按字数估。
+  const real = Number(agent?.tokens ?? 0);
+  if (real > 0) return real;
   return estimateTokens(agent?.task) + estimateTokens(agent?.detail) + estimateTokens(agent?.summary);
 }
 
@@ -173,9 +176,13 @@ export class UsageStore {
     const key = dayKey();
     sumDay((this.data.days[key] ||= blankDay()), entry);
     const previous = this.data.sessions[session.id];
+    // 通道分开记：QQ 那边是另一个入口，消耗不该和桌面混在一起看。
+    const channel = session.channel === "qq" ? "qq" : "local";
     this.data.sessions[session.id] = {
       title: session.title || "未命名会话",
+      channel,
       total: (previous?.total || 0) + entry.input + entry.output + entry.thinking,
+      turns: (previous?.turns || 0) + 1,
       agents: (session.subagents || []).length,
       agentTokens: (previous?.agentTokens || 0) + agents.reduce((sum, agent) => sum + (agent.tokens || 0), 0),
       updatedAt: Date.now(),
@@ -190,7 +197,9 @@ export class UsageStore {
     agent.recorded = false;
   }
 
-  snapshot() {
+  // liveIds：当前还存在的会话 id，用来把已删除会话从「会话数 / 最长会话」里剔掉。
+  snapshot(liveIds) {
+    const live = liveIds ? new Set(liveIds) : null;
     const today = dayKey();
     const days = [];
     for (let index = KEEP_DAYS - 1; index >= 0; index -= 1) {
@@ -239,10 +248,12 @@ export class UsageStore {
       date: "",
       tokens: 0,
     });
-    const longest = Object.entries(this.data.sessions).reduce(
-      (best, [id, entry]) => (entry.total > best.total ? { id, title: entry.title, total: entry.total } : best),
-      { id: "", title: "", total: 0 },
-    );
+    const longest = Object.entries(this.data.sessions)
+      .filter(([id]) => !live || live.has(id))
+      .reduce(
+        (best, [id, entry]) => (entry.total > best.total ? { id, title: entry.title, total: entry.total } : best),
+        { id: "", title: "", total: 0 },
+      );
     const weekday = Array.from({ length: 7 }, (_, index) => ({ name: WEEKDAYS[index], tokens: 0 }));
     for (const day of days) {
       const date = new Date(`${day.date}T00:00:00`);
@@ -263,10 +274,28 @@ export class UsageStore {
     const last30 = windowSum(days.length - 30, days.length);
     const prev30 = windowSum(days.length - 60, days.length - 30);
     const activeDays = days.filter((day) => day.total > 0).length;
-    const agentSessions = Object.values(this.data.sessions).filter((entry) => entry.agents > 0).length;
-    const agents = Object.values(this.data.sessions).reduce((sum, entry) => sum + (entry.agents || 0), 0);
-    const agentTokensTotal = Object.values(this.data.sessions).reduce((sum, entry) => sum + (entry.agentTokens || 0), 0);
+    // 平均值的分母要用全历史活跃天数，和 totals（全历史）同一口径；否则超过 371 天就会虚高。
+    const activeDaysAll = active.size;
+    const liveEntries = Object.entries(this.data.sessions).filter(([id]) => !live || live.has(id));
+    const agentSessions = liveEntries.filter(([, entry]) => entry.agents > 0).length;
+    const agents = liveEntries.reduce((sum, [, entry]) => sum + (entry.agents || 0), 0);
+    const agentTokensTotal = liveEntries.reduce((sum, [, entry]) => sum + (entry.agentTokens || 0), 0);
     const busiest = weekday.reduce((best, entry) => (entry.tokens > best.tokens ? entry : best), weekday[0]);
+
+    // 按入口分开统计：桌面（local）与 QQ 各算一份，总量仍然是两者之和。
+    const channels = {
+      local: { sessions: 0, tokens: 0, turns: 0 },
+      qq: { sessions: 0, tokens: 0, turns: 0 },
+    };
+    for (const [, entry] of liveEntries) {
+      const bucket = entry.channel === "qq" ? channels.qq : channels.local;
+      bucket.sessions += 1;
+      bucket.tokens += entry.total || 0;
+      bucket.turns += entry.turns || 0;
+    }
+    for (const bucket of Object.values(channels)) {
+      bucket.tokens = Math.round(bucket.tokens);
+    }
 
     return {
       generatedAt: Date.now(),
@@ -283,11 +312,12 @@ export class UsageStore {
       last7,
       last30,
       prev30,
-      avgPerActiveDay: activeDays ? Math.round(totals.tokens / activeDays) : 0,
-      sessions: Object.keys(this.data.sessions).length,
+      avgPerActiveDay: activeDaysAll ? Math.round(totals.tokens / activeDaysAll) : 0,
+      sessions: liveEntries.length,
       agents,
       agentSessions,
       agentTokens: Math.round(agentTokensTotal),
+      channels,
       weekday,
       busiestWeekday: busiest,
     };

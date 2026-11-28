@@ -1,107 +1,91 @@
-import type { ReactNode } from "react";
+import { useMemo } from "react";
+import DOMPurify from "dompurify";
+import { marked, type TokenizerAndRendererExtension } from "marked";
+import katex from "katex";
 
-function tokens(text: string, keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*)/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let index = 0;
-  while ((match = pattern.exec(text))) {
-    if (match.index > last) nodes.push(text.slice(last, match.index));
-    const token = match[0];
-    if (token.startsWith("`")) {
-      nodes.push(<code key={`${keyPrefix}-c${index}`}>{token.slice(1, -1)}</code>);
-    } else {
-      nodes.push(<strong key={`${keyPrefix}-b${index}`}>{token.slice(2, -2)}</strong>);
-    }
-    last = match.index + token.length;
-    index += 1;
-  }
-  if (last < text.length) nodes.push(text.slice(last));
-  return nodes;
+marked.setOptions({ gfm: true, breaks: true });
+
+/**
+ * 公式处理：先渲染成占位符，等 DOMPurify 净化完再换成 katex 输出。
+ * 这样 katex 生成的 MathML/HTML 不会被净化器改写。
+ */
+function mathPlaceholder(tex: string, display: boolean): string {
+  return `<span data-runlite-math="${encodeURIComponent(tex)}" data-display="${display ? 1 : 0}"></span>`;
 }
 
-function rich(text: string, keyPrefix: string) {
-  const lines = text.split("\n");
-  const nodes: ReactNode[] = [];
-  lines.forEach((line, index) => {
-    if (index) nodes.push(<br key={`${keyPrefix}-br${index}`} />);
-    nodes.push(...tokens(line, `${keyPrefix}-${index}`));
+const mathBlock: TokenizerAndRendererExtension = {
+  name: "mathBlock",
+  level: "block",
+  start(src: string) {
+    const i = src.search(/\$\$|\\\[/);
+    return i < 0 ? undefined : i;
+  },
+  tokenizer(src: string) {
+    const m = /^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\])[ \t]*(?:\n+|$)/.exec(src);
+    if (!m) return undefined;
+    const tex = (m[1] ?? m[2] ?? "").trim();
+    if (!tex) return undefined;
+    return { type: "mathBlock", raw: m[0], text: tex };
+  },
+  renderer(token) {
+    return `${mathPlaceholder(token.text as string, true)}\n`;
+  },
+};
+
+const mathInline: TokenizerAndRendererExtension = {
+  name: "mathInline",
+  level: "inline",
+  start(src: string) {
+    const i = src.search(/\$|\\\(/);
+    return i < 0 ? undefined : i;
+  },
+  tokenizer(src: string) {
+    const m = /^(?:\$((?:[^$\\\n]|\\.)+?)\$(?!\d)|\\\(((?:[^\\\n]|\\.)+?)\\\))/.exec(src);
+    if (!m) return undefined;
+    const raw = m[1];
+    const tex = (m[1] ?? m[2] ?? "").trim();
+    if (!tex) return undefined;
+    // 排除 "$5 和 $10" 这类金额写法：内容首尾不能是空白
+    if (raw !== undefined && (/^\s/.test(raw) || /\s$/.test(raw))) return undefined;
+    return { type: "mathInline", raw: m[0], text: tex };
+  },
+  renderer(token) {
+    return mathPlaceholder(token.text as string, false);
+  },
+};
+
+marked.use({ extensions: [mathBlock, mathInline] });
+
+const MATH_PLACEHOLDER = /<span[^>]*\sdata-runlite-math="([^"]*)"[^>]*>\s*<\/span>/g;
+const KATEX_OPTS = { throwOnError: false, strict: false, trust: false } as const;
+
+function renderMath(html: string): string {
+  return html.replace(MATH_PLACEHOLDER, (all: string, encoded: string) => {
+    try {
+      const tex = decodeURIComponent(encoded);
+      const displayMode = /data-display="1"/.test(all);
+      return katex.renderToString(tex, { ...KATEX_OPTS, displayMode });
+    } catch {
+      return all;
+    }
   });
-  return nodes;
 }
 
-function TextBlock({ text, id }: { text: string; id: string }) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  const nodes: ReactNode[] = [];
-  let paragraph: string[] = [];
-  let list: string[] | null = null;
-  let listKind: "ul" | "ol" | null = null;
+const PURIFY = {
+  USE_PROFILES: { html: true, mathMl: true },
+  ADD_ATTR: ["target", "rel"],
+};
 
-  function flushParagraph() {
-    if (!paragraph.length) return;
-    const body = paragraph.join("\n");
-    paragraph = [];
-    if (!body.trim()) return;
-    nodes.push(<p key={`${id}-p${nodes.length}`}>{rich(body, `${id}-p${nodes.length}`)}</p>);
-  }
-
-  function flushList() {
-    if (!list || !listKind) return;
-    const items = list;
-    const Tag = listKind;
-    list = null;
-    listKind = null;
-    nodes.push(
-      <Tag key={`${id}-l${nodes.length}`}>
-        {items.map((item, index) => (
-          <li key={index}>{rich(item, `${id}-li${index}`)}</li>
-        ))}
-      </Tag>,
-    );
-  }
-
-  for (const line of lines) {
-    const bullet = line.match(/^\s*[-*]\s+(.+)/);
-    const ordered = line.match(/^\s*\d+\.\s+(.+)/);
-    if (bullet || ordered) {
-      flushParagraph();
-      const kind = bullet ? "ul" : "ol";
-      if (listKind && listKind !== kind) flushList();
-      listKind = kind;
-      list ??= [];
-      list.push((bullet ?? ordered)![1]);
-    } else if (!line.trim()) {
-      flushList();
-      flushParagraph();
-    } else {
-      flushList();
-      paragraph.push(line);
-    }
-  }
-  flushList();
-  flushParagraph();
-  return nodes;
-}
-
+/** 对话消息渲染：GFM（表格、标题、链接、引用、分隔线）+ 代码块 */
 export function Markdown({ text }: { text: string }) {
-  const parts = text.replace(/\r\n/g, "\n").split("```");
+  const html = useMemo(() => {
+    const source = text.replace(/\r\n/g, "\n");
+    const raw = marked.parse(source, { gfm: true, breaks: true, async: false }) as string;
+    return renderMath(DOMPurify.sanitize(raw, PURIFY));
+  }, [text]);
   return (
     <div className="prose md">
-      {parts.map((part, index) => {
-        if (index % 2 === 1) {
-          const newline = part.indexOf("\n");
-          const code = newline === -1 ? part : part.slice(newline + 1);
-          if (!code.trim()) return null;
-          return (
-            <pre key={index}>
-              <code>{code.replace(/\n$/, "")}</code>
-            </pre>
-          );
-        }
-        if (!part.trim()) return null;
-        return <TextBlock key={index} id={`b${index}`} text={part} />;
-      })}
+      <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }

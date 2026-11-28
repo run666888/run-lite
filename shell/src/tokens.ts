@@ -1,12 +1,22 @@
 import type { ChatMessage, TokenSummary } from "./types";
 
-/** 和运行时 context.mjs 的 estimateTokens 同一套算法：非 ASCII 记 1，ASCII 记 0.25。 */
+/** 和运行时 context.mjs / usage.mjs 的 estimateTokens 同一套算法：非 ASCII（> 0x7f）记 1，ASCII 记 0.25。 */
 export function estimateTokens(text?: string | null) {
   let tokens = 0;
   for (const char of String(text ?? "")) {
-    tokens += (char.codePointAt(0) ?? 0) > 0xff ? 1 : 0.25;
+    tokens += (char.codePointAt(0) ?? 0) > 0x7f ? 1 : 0.25;
   }
   return Math.ceil(tokens);
+}
+
+// 和 runtime/usage.mjs 的 toolsTokens 同一套算法，否则同一会话在两处显示不同数字。
+export function toolTokens(tools?: ChatMessage["tools"]) {
+  if (!Array.isArray(tools)) return 0;
+  let tokens = 0;
+  for (const tool of tools) {
+    tokens += estimateTokens(tool?.name) + estimateTokens(tool?.summary) + estimateTokens(tool?.detail) + 6;
+  }
+  return tokens;
 }
 
 export function formatTokens(value: number) {
@@ -29,11 +39,11 @@ export function summarize(messages: ChatMessage[]): TokenSummary {
   let output = 0;
   let thinking = 0;
   for (const message of messages) {
-    const toolText = message.tools?.length ? JSON.stringify(message.tools) : "";
+    const tools = toolTokens(message.tools);
     if (message.role === "user") {
-      input += estimateTokens(message.content) + estimateTokens(toolText);
+      input += estimateTokens(message.content) + tools;
     } else {
-      output += estimateTokens(message.content) + estimateTokens(toolText);
+      output += estimateTokens(message.content) + tools;
       thinking += estimateTokens(message.thinking);
     }
   }

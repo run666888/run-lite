@@ -1,3 +1,33 @@
+/* 随包字体：Inter（界面）、Noto Serif（正文衬线）、JetBrains Mono（代码/数字）。 */
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Serif";
+  src: url("./fonts/NotoSerifVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./fonts/JetBrainsMonoVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./fonts/JetBrainsMonoItalicVariable.woff2") format("woff2");
+  font-weight: 100 800;
+  font-style: italic;
+  font-display: swap;
+}
+
 @font-face {
   font-family: "Anthropic Sans";
   src: url("/fonts/AnthropicSansWebText.ttf") format("truetype");
@@ -38,11 +68,11 @@
   --danger: #b42318;
   --user: #f0eee6;
   --shadow: 0 8px 24px rgba(20, 20, 19, 0.05);
-  --serif: "Anthropic Serif", "Noto Serif SC", "Source Han Serif SC", "Palatino Linotype", serif;
-  --serif-light: "Anthropic Serif", "Noto Serif SC Light", "Noto Serif SC", "Source Han Serif SC", serif;
-  --sans: "Anthropic Sans", "Noto Sans SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  --sans-medium: "Anthropic Sans", "Noto Sans SC Medium", "Noto Sans SC", "Segoe UI Variable Text", sans-serif;
-  --mono: "Anthropic Mono", "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --serif: "Anthropic Serif", "Noto Serif", "Noto Serif SC", "Source Han Serif SC", serif;
+  --serif-light: "Anthropic Serif", "Noto Serif", "Noto Serif SC", "Source Han Serif SC", serif;
+  --sans: "Anthropic Sans", "Inter", "Noto Sans SC", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --sans-medium: "Anthropic Sans", "Inter", "Noto Sans SC Medium", "Noto Sans SC", "Segoe UI Variable Text", sans-serif;
+  --mono: "Anthropic Mono", "JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, monospace;
 }
 
 html[data-theme="dark"] {

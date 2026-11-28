@@ -1,0 +1,83 @@
+{
+  "id": "run-lite-ops",
+  "name": "Ops 工具集",
+  "version": "1.0.0",
+  "description": "从 DeepSeek Harness 的 ops 工具搬来的四件套：bash、grep、glob、分段读文件。比内置工具更贴近命令行，适合在大仓库里做只读排查。",
+  "enabled": true,
+  "entry": "index.mjs",
+  "tools": [
+    {
+      "id": "ops_bash",
+      "name": "Ops Bash",
+      "description": "在 bash 里执行一条命令，返回标准输出和错误输出。工作目录固定在工作区；超时默认 120 秒，超长输出保留头尾。",
+      "risk": "write",
+      "planLabel": "执行命令",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": { "type": "string", "description": "要执行的 bash 命令。" },
+          "workdir": { "type": "string", "description": "相对工作区的子目录，可省略。" },
+          "timeoutMs": { "type": "number", "description": "超时毫秒数，默认 120000，最大 600000。" }
+        },
+        "required": ["command"]
+      }
+    },
+    {
+      "id": "ops_grep",
+      "name": "Ops 搜索",
+      "description": "在工作区里按正则搜索文件内容，跳过 node_modules、.git 等目录。可只列文件名、统计条数或返回带行号的正文。",
+      "risk": "read",
+      "planLabel": "搜索内容",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": { "type": "string", "description": "Rust 风格正则，例如 TODO|FIXME。" },
+          "path": { "type": "string", "description": "搜索根目录，相对工作区，默认工作区根。" },
+          "glob": { "type": "array", "items": { "type": "string" }, "description": "路径过滤，例如 [\"**/*.mjs\"]；! 开头表示排除。" },
+          "outputMode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "默认 content。" },
+          "caseInsensitive": { "type": "boolean", "description": "忽略大小写。" },
+          "lineNumbers": { "type": "boolean", "description": "正文模式是否带行号，默认 true。" },
+          "limit": { "type": "number", "description": "最多返回多少行/多少个文件，默认 100。" }
+        },
+        "required": ["pattern"]
+      }
+    },
+    {
+      "id": "ops_glob",
+      "name": "Ops 找文件",
+      "description": "按路径模式找工作区里的文件或目录，支持 * 和 **，可排除依赖与构建目录。",
+      "risk": "read",
+      "planLabel": "查找文件",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "description": "一个或多个路径模式，例如 \"**/*.md\" 或 [\"runtime/**/*.mjs\", \"!**/node_modules/**\"]。",
+            "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+          },
+          "path": { "type": "string", "description": "搜索根目录，相对工作区，默认工作区根。" },
+          "kind": { "type": "string", "enum": ["file", "directory", "all"], "description": "默认 file。" },
+          "limit": { "type": "number", "description": "最多返回多少条，默认 100。" }
+        },
+        "required": ["pattern"]
+      }
+    },
+    {
+      "id": "ops_inspect_local_file",
+      "name": "Ops 读文件",
+      "description": "分页读取一个文本文件，按行返回并带行号；也可以按十六进制看二进制头部。比 read_file 更适合大文件。",
+      "risk": "read",
+      "planLabel": "分页读文件",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "文件路径，相对工作区。" },
+          "offset": { "type": "number", "description": "从第几行开始，默认 1。" },
+          "limit": { "type": "number", "description": "最多读多少行（或十六进制行），默认 200，最大 2000。" },
+          "view": { "type": "string", "enum": ["text", "hex"], "description": "默认 text。" }
+        },
+        "required": ["path"]
+      }
+    }
+  ]
+}

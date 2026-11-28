@@ -6,12 +6,21 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { listTree, localIntent, resolveInside, tools as fileTools } from "./tools.mjs";
-import { contextIntent, contextTools, ensureSurface, exportHandoff, projectMessages, restoreBlock, stamp } from "./context.mjs";
+import { autoCompact, contextIntent, contextTools, ensureSurface, estimateTokens, exportHandoff, projectMessages, restoreBlock, stamp } from "./context.mjs";
+import { projectMemory, projectMemoryBrief } from "./memory.mjs";
 import { UsageStore } from "./usage.mjs";
 import { fetchModels, modelTuning, probeModel, providerProfile, streamChat } from "./providers.mjs";
 import { webTools } from "./web.mjs";
 import { exploreTools } from "./explore.mjs";
 import { loadPlugins, pluginCatalog, publicPlugins, validPluginId } from "./plugins.mjs";
+import { BiliEngine, biliSummary, setCurrentEngine } from "./bili.mjs";
+import { allows as permissionAllows, normalizePermissions, remember as rememberPermission } from "./permissions.mjs";
+import { normalizeSandbox } from "./sandbox.mjs";
+import { gitTool } from "./git.mjs";
+import { testTool } from "./tests.mjs";
+import { allowedUser, eventText, normalizeQq, publicQq, qqRole, qqSendTool, sendPrivate, sendQqNotice, verifySecret } from "./qq.mjs";
+import { publish, subscribe } from "./hub.mjs";
+import { napcatStatus, normalizeNapcat, openWebui, publicNapcat, restartNapcat, startNapcat, stopNapcat } from "./napcat.mjs";
 
 const DRIVES =
   process.platform === "win32"
@@ -192,8 +201,11 @@ const BUILTIN_TOOLS = [
   ...contextTools,
   ...goalTools,
   todoTool,
+  qqSendTool,
   questionTool,
   subagentTool,
+  gitTool,
+  testTool,
 ];
 const tools = [...BUILTIN_TOOLS];
 let config = null;
@@ -254,6 +266,24 @@ async function refreshPlugins() {
   }
   return loaded;
 }
+// 自带插件：仓库里的 plugins/ 在第一次启动时铺到 data/plugins；用户改过的目录不覆盖。
+function seedPlugins() {
+  const source = path.join(ROOT, "plugins");
+  if (!fs.existsSync(source)) return;
+  fs.mkdirSync(PLUGIN_ROOT, { recursive: true });
+  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const from = path.join(source, entry.name);
+    const to = path.join(PLUGIN_ROOT, entry.name);
+    if (fs.existsSync(to)) continue;
+    try {
+      fs.cpSync(from, to, { recursive: true });
+    } catch {
+      // 复制失败就跳过，插件页会提示缺失
+    }
+  }
+}
+seedPlugins();
 await refreshPlugins();
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -343,6 +373,8 @@ function normalizeQuickIcons(raw) {
 }
 
 const waiters = new Map();
+// 等待批准的步骤对应的原始调用，用来把「总是允许」折算成一条规则。
+const pendingArgs = new Map();
 const questions = new Map();
 
 function waitAnswer(id, signal) {
@@ -370,11 +402,21 @@ function waitAnswer(id, signal) {
 
 const MODE_VALUES = ["ask", "approve", "auto"];
 
+// 工作模式：一轮说完之后要不要自己接着往下做。和上面的权限模式是两条轴。
+const DRIVE_VALUES = ["once", "task", "create", "plan"];
+// 一轮最多分几段跑完：once 说完就停，task 最多四段，create 最多八段。
+const DRIVE_LIMITS = { once: 1, plan: 1, task: 4, create: 8 };
+
+function normalizeDrive(value, fallback = "once") {
+  return DRIVE_VALUES.includes(value) ? value : fallback;
+}
+
 const DEFAULT_PRESETS = [
   {
     id: "chat",
     name: "只聊",
     mode: "ask",
+    drive: "once",
     note: "不调用工具，只回答问题。",
     custom: false,
   },
@@ -382,6 +424,7 @@ const DEFAULT_PRESETS = [
     id: "approve",
     name: "批准后动手",
     mode: "approve",
+    drive: "once",
     note: "每次写入、替换和命令之前，都停下来等你点头。",
     custom: false,
   },
@@ -389,6 +432,7 @@ const DEFAULT_PRESETS = [
     id: "auto",
     name: "放手自动",
     mode: "auto",
+    drive: "once",
     note: "工具直接执行，适合已经确认过的整理和批量任务。",
     custom: false,
   },
@@ -396,10 +440,41 @@ const DEFAULT_PRESETS = [
     id: "think",
     name: "深度思考",
     mode: "approve",
+    drive: "once",
     thinking: true,
     temperature: 0.7,
     effort: "high",
     note: "打开思考链，慢一点，适合拆解复杂问题。",
+    custom: false,
+  },
+  {
+    id: "task",
+    name: "任务推进",
+    mode: "auto",
+    drive: "task",
+    thinking: true,
+    effort: "high",
+    note: "目标没做完就自己接上，最多四段；每段先更新目标和任务再动手。",
+    custom: false,
+  },
+  {
+    id: "create",
+    name: "创造模式",
+    mode: "auto",
+    drive: "create",
+    thinking: true,
+    effort: "xhigh",
+    note: "自己定目标、自己找改进、自己迭代，最多八段；没有新进展会自己停。",
+    custom: false,
+  },
+  {
+    id: "plan-only",
+    name: "只出方案",
+    mode: "approve",
+    drive: "plan",
+    thinking: true,
+    effort: "high",
+    note: "只读文件、只写方案，不动手改任何东西。",
     custom: false,
   },
 ];
@@ -427,6 +502,7 @@ function normalizePresets(raw) {
       id,
       name: String(item.name ?? "").trim().slice(0, 20) || "未命名预设",
       mode,
+      drive: normalizeDrive(item.drive, "once"),
       thinking,
       temperature,
       maxTokens,
@@ -436,12 +512,18 @@ function normalizePresets(raw) {
       custom: Boolean(item.custom),
     });
   }
+  // 内置预设按 id 补齐：老配置里没有的新模式也要能出现，用户自己建的预设不受影响。
+  for (const builtin of DEFAULT_PRESETS) {
+    if (presets.some((preset) => preset.id === builtin.id)) continue;
+    presets.push({ ...builtin });
+  }
   return presets.length ? presets : DEFAULT_PRESETS.map((item) => ({ ...item }));
 }
 
 const PROVIDER_KEYS = ["deepseek", "openai", "anthropic", "opencode", "compatible"];
 // 网关模型里 “关思考” 只能靠 reasoning_effort:"none"，"max" 是更深的思考档。
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
+const FILE_OPEN_WAYS = ["builtin", "system", "ask"];
 const PROVIDER_NAMES = { deepseek: "DeepSeek", openai: "GPT", anthropic: "Claude", opencode: "OpenCode Go", compatible: "兼容接口" };
 const PROVIDER_PRESET_URLS = {
   deepseek: "https://api.deepseek.com",
@@ -457,11 +539,44 @@ if (rawConfig?.quickIcons && JSON.stringify(rawConfig.quickIcons) !== JSON.strin
   writeJson(CONFIG_PATH, config);
 }
 
+// 上下文引擎：bili（billion-context）接管压缩和检索；不可用或用户选了本地时退回 context.mjs。
+const bili = new BiliEngine({
+  root: ROOT,
+  dataDir: path.join(DATA, "bili"),
+  port: Number(process.env.ARCA_BILI_PORT) || 18790,
+});
+function engineWanted() {
+  return config.engine !== "local" && bili.available();
+}
+function engineActive() {
+  return engineWanted() && bili.active();
+}
+function applyEngine() {
+  const useBili = engineWanted();
+  bili.setEnabled(useBili);
+  setCurrentEngine(useBili ? bili : null);
+  if (useBili) bili.ensure().catch(() => {});
+}
+applyEngine();
+
 const loadedSessions = loadJson(SESSIONS_PATH, []);
 const sessions = Array.isArray(loadedSessions) ? loadedSessions : [];
 for (const session of sessions) {
   if (typeof session.workspace !== "string" || !session.workspace.trim()) session.workspace = config.workspace;
   session.surface = session.surface === "editor" ? "editor" : "agent";
+  session.drive = normalizeDrive(session.drive, config.drive);
+  // 老会话里没记通道，靠 qqUser 补上：QQ 通道要单独统计、单独落点。
+  if (!session.channel) session.channel = session.qqUser ? "qq" : "local";
+  // QQ 会话按号分档：owner 用主工作区，member 仍各自一个文件夹（老会话也顺手纠正）。
+  if (session.channel === "qq" && session.qqUser) {
+    session.qqRole = qqRole(config.qq, session.qqUser);
+    const personal = qqAccountWorkspace(session.qqUser);
+    if (session.qqRole === "owner") {
+      if (!session.workspace || session.workspace === personal) session.workspace = config.workspace;
+    } else if (!session.workspace || session.workspace === config.workspace) {
+      session.workspace = personal;
+    }
+  }
   if (!Array.isArray(session.subagents)) session.subagents = [];
   if (session.status === "running" || session.status === "attention") {
     session.status = "interrupted";
@@ -479,7 +594,7 @@ for (const session of sessions) {
     }
   }
   ensureSurface(session);
-  session.context = projectMessages(session, systemPrompt(), {
+  session.context = projectMessages(session, systemPrompt(session.workspace || config.workspace), {
     nudge: false,
     limit: providerProfile(config).contextLimit,
   }).view;
@@ -504,6 +619,11 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     try {
       writeJson(SESSIONS_PATH, sessions);
+    } catch {
+      // 尽力而为
+    }
+    try {
+      bili.stop();
     } catch {
       // 尽力而为
     }
@@ -705,8 +825,21 @@ function normalizeConfig(raw) {
   const activeProvider =
     (typeof source.activeProvider === "string" && providers[source.activeProvider] ? source.activeProvider : "") ||
     (providers[sourceKey] ? sourceKey : Object.keys(providers)[0]);
+  const workspaceList = [];
+  for (const item of Array.isArray(source.workspaces) ? source.workspaces : []) {
+    if (typeof item !== "string" || !item.trim()) continue;
+    const resolved = path.resolve(item.trim());
+    if (!workspaceList.includes(resolved)) workspaceList.push(resolved);
+  }
+  const primaryWorkspace =
+    typeof source.workspace === "string" && source.workspace.trim()
+      ? path.resolve(source.workspace.trim())
+      : defaultWorkspace;
+  if (!workspaceList.length) workspaceList.push(primaryWorkspace);
+  else if (!workspaceList.includes(primaryWorkspace)) workspaceList.unshift(primaryWorkspace);
   const out = {
-    workspace: typeof source.workspace === "string" && source.workspace.trim() ? source.workspace.trim() : defaultWorkspace,
+    workspace: workspaceList[0],
+    workspaces: workspaceList,
     baseUrl,
     model,
     modelChoices,
@@ -729,11 +862,61 @@ function normalizeConfig(raw) {
     skills,
     quickIcons: normalizeQuickIcons(source.quickIcons),
     modePresets,
+    drive: normalizeDrive(source.drive, "once"),
+    // 权限规则和沙箱都是「设置一次，长期生效」的东西，单独放顶层。
+    permissions: normalizePermissions(source.permissions),
+    sandbox: normalizeSandbox(source.sandbox),
+    qq: normalizeQq(source.qq),
+    napcat: normalizeNapcat(source.napcat),
+    engine: source.engine === "local" ? "local" : "bili",
+    fileOpen: FILE_OPEN_WAYS.includes(source.fileOpen) ? source.fileOpen : "builtin",
     defaultPreset: modePresets.some((preset) => preset.id === source.defaultPreset)
       ? source.defaultPreset
       : modePresets.find((preset) => preset.mode === "approve")?.id ?? modePresets[0].id,
   };
   return applyActiveProvider(out, providers, activeProvider);
+}
+
+function rootList() {
+  const list = Array.isArray(config.workspaces) ? config.workspaces.filter(Boolean) : [];
+  return list.length ? list : [config.workspace];
+}
+
+function rootAt(index) {
+  const list = rootList();
+  const i = Number(index);
+  if (Number.isFinite(i) && i >= 0 && i < list.length) return list[i];
+  // 没指定文件夹时，先认当前工作区，而不是列表里的第一个——
+  // 否则「工作区是 D:\curfirst、列表第一个是 D:\carcode」时，相对路径全会找错地方。
+  return list.find((root) => root === config.workspace) ?? list[0];
+}
+
+// 请求里的路径可以是工作区内的相对路径，也可以是某个已打开文件夹下的绝对路径。
+function resolveRequestPath(asked, ws) {
+  const raw = String(asked ?? "").trim();
+  let base = rootAt(ws);
+  if (raw && path.isAbsolute(raw)) {
+    const hit = rootList().find((root) => {
+      const rel = path.relative(root, raw);
+      return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+    });
+    if (!hit) throw new Error("这个路径不在任何已打开的文件夹里。");
+    base = hit;
+  }
+  const rel = raw && path.isAbsolute(raw) ? path.relative(base, raw) : raw;
+  // 相对路径可能属于另一个已打开的文件夹（聊天里点开的文件来自该会话自己的工作区），
+  // 所以按「当前工作区 → 其它文件夹」的顺序找一个真的存在的。
+  if (rel && !(raw && path.isAbsolute(raw))) {
+    const order = [base, ...rootList().filter((root) => root !== base)];
+    for (const root of order) {
+      try {
+        if (fs.existsSync(resolveInside(root, rel).full)) return { base: root, rel };
+      } catch {
+        // 越界的候选直接跳过，换下一个文件夹
+      }
+    }
+  }
+  return { base, rel };
 }
 
 function writeJson(file, value) {
@@ -751,13 +934,45 @@ function validWindow(value) {
 
 function projection(session, mode, skipId) {
   const profile = providerProfile(config);
-  const withTools = mode !== "ask" && enabledTools().length > 0;
-  return projectMessages(session, systemPrompt(), {
-    nudge: mode !== "ask" && config.skills.compress !== false,
+  const system = systemPrompt(session.workspace || config.workspace);
+  const defs = mode === "ask" ? [] : enabledTools();
+  const withTools = defs.length > 0;
+  // 工具定义和系统提示也占窗口，按字符估算进压力，否则百分比永远偏低。
+  const overhead =
+    estimateTokens(system) +
+    (withTools
+      ? estimateTokens(JSON.stringify(defs.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))))
+      : 0);
+  // 引擎没接管时，快到窗口就自动收一段，别等撞满才拦。
+  let compacted = null;
+  if (!engineActive() && config.skills.compress !== false) {
+    compacted = autoCompact(session, { limit: profile.contextLimit, overhead });
+  }
+  const packed = projectMessages(session, system, {
+    // 接管压缩后本地不再插压缩提示，免得和引擎的指导重复。
+    nudge: mode !== "ask" && config.skills.compress !== false && !engineActive(),
     skipId,
     limit: profile.contextLimit,
     keepReasoning: profile.id === "deepseek" && profile.thinking && withTools,
+    overhead,
   });
+  const view = packed.view;
+  if (compacted) view.nudge = `已自动压缩 ${compacted.id}（原文还在，可 restore 找回）`;
+  // 引擎在跑就用它的真实口径覆盖估算值，面板和提示才对得上。
+  if (engineActive()) {
+    const live = bili.sessionSummary(`arca-${session.id}`);
+    if (live) {
+      view.limit = live.contextWindow;
+      view.visibleTokens = Math.min(live.contextTokens, live.contextWindow);
+      view.textTokens = view.visibleTokens;
+      view.toolTokens = 0;
+      view.summaryTokens = 0;
+      view.overheadTokens = 0;
+      view.pressure = Math.round((view.visibleTokens / view.limit) * 1000) / 1000;
+      view.nudge = view.pressure >= 0.85 ? "引擎托管：接近窗口，bili 会自己压缩" : "引擎托管";
+    }
+  }
+  return packed;
 }
 
 function publicMessage(message) {
@@ -765,6 +980,21 @@ function publicMessage(message) {
   const copy = { ...message };
   delete copy.replay;
   return copy;
+}
+
+function publicEngineInfo() {
+  const info = bili.info();
+  return {
+    state: info.state,
+    version: info.version,
+    port: info.port,
+    running: info.running,
+    enabled: info.enabled,
+    available: info.available,
+    error: info.error,
+    entry: info.entry,
+    log: info.log.slice(-10),
+  };
 }
 
 function publicConfig() {
@@ -775,6 +1005,7 @@ function publicConfig() {
   }
   return {
     workspace: config.workspace,
+    workspaces: rootList(),
     baseUrl: config.baseUrl,
     model: config.model,
     modelChoices: config.modelChoices,
@@ -814,6 +1045,16 @@ function publicConfig() {
     quickIcons: config.quickIcons,
     modePresets: config.modePresets,
     defaultPreset: config.defaultPreset,
+    drive: config.drive,
+    permissions: config.permissions,
+    sandbox: config.sandbox,
+    qq: publicQq(config.qq),
+    napcat: publicNapcat(config.napcat),
+    engine: config.engine,
+    fileOpen: config.fileOpen ?? "builtin",
+    engineAvailable: bili.available(),
+    engineRunning: bili.active(),
+    engineInfo: publicEngineInfo(),
     catalog: tools.map((tool) => ({
       id: tool.id,
       name: tool.name,
@@ -824,8 +1065,7 @@ function publicConfig() {
   };
 }
 
-function noteWarning(session, kind, message, extra = {}) {
-  const warning = {
+function noteWarning(session, kind, message, extra = {}) {  const warning = {
     id: randomUUID(),
     kind,
     message,
@@ -868,6 +1108,10 @@ function publicSession(session) {
     updatedAt: session.updatedAt,
     messages: session.messages.map(publicMessage),
     surface: session.surface ?? "agent",
+    drive: session.drive ?? "once",
+    channel: session.channel ?? "local",
+    qqUser: session.qqUser ?? null,
+    qqRole: session.qqUser ? qqRole(config.qq, session.qqUser) : null,
     plan: session.plan,
     context: session.context ?? null,
     goal: session.goal ?? null,
@@ -916,8 +1160,12 @@ function noteGoal(session, text) {
 function syncGoalTasks(session, plan) {
   const goal = session.goal;
   if (!goal) return;
+  // 目标的任务清单归模型自己维护：它用 update_goal 写过 tasks（tasksFromPlan 为 false）
+  // 就不要再被流程步骤盖掉，否则写得再认真，一收尾又变回「记下要求 / 模型流式回复」两条。
+  if (goal.tasksFromPlan === false) return;
   const steps = Array.isArray(plan) ? plan : session.plan ?? [];
   goal.tasks = steps.map((step) => ({ id: step.id, label: step.label, state: step.state }));
+  goal.tasksFromPlan = true;
   goal.updatedAt = Date.now();
 }
 
@@ -958,6 +1206,7 @@ function updateGoal(session, args) {
       .filter((label) => typeof label === "string" && label.trim())
       .slice(0, 20)
       .map((label, index) => ({ id: `t${index + 1}`, label: label.trim().slice(0, 80), state: goal.tasks?.[index]?.state ?? "wait" }));
+    goal.tasksFromPlan = false;
   }
   if (args.note) pushGoalHistory(goal, "note", args.note);
   goal.revision = (goal.revision || 0) + 1;
@@ -1022,10 +1271,9 @@ function readBody(req) {
 }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, {
+  res.writeHead(status, corsHeaders(res, {
     "content-type": "application/json; charset=utf-8",
-    "access-control-allow-origin": "*",
-  });
+  }));
   res.end(JSON.stringify(body));
 }
 
@@ -1034,11 +1282,29 @@ function delay(ms) {
 }
 
 function sendFile(res, file, status = 200) {
-  res.writeHead(status, {
-    "content-type": MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream",
+  const type = MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+  const headers = {
+    "content-type": type,
     "cache-control": "no-cache",
-    "access-control-allow-origin": "*",
-  });
+    "x-content-type-options": "nosniff",
+  };
+  // 界面只在本地壳里跑，没有任何外部脚本或 CDN 依赖（katex 字体、monaco worker 全部自托管），
+  // 之前一条 CSP 都没有：一旦哪天对话里渲染出注入的 HTML，浏览器没有任何第二道锁。
+  if (type.startsWith("text/html")) {
+    headers["content-security-policy"] = [
+      "default-src 'self'",
+      "script-src 'self'",
+      "worker-src 'self' blob:",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "font-src 'self' data:",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+    ].join("; ");
+  }
+  res.writeHead(status, corsHeaders(res, headers));
   fs.createReadStream(file).pipe(res);
 }
 
@@ -1172,13 +1438,12 @@ function sendAttachment(res, entry, download) {
     return;
   }
   const suffix = download ? `; filename*=UTF-8''${encodeURIComponent(entry.name)}` : "";
-  res.writeHead(200, {
+  res.writeHead(200, corsHeaders(res, {
     "content-type": entry.mime || "application/octet-stream",
     "content-length": fs.statSync(entry.file).size,
     "cache-control": "private, max-age=86400",
-    "access-control-allow-origin": "*",
     ...(download ? { "content-disposition": `attachment${suffix}` } : {}),
-  });
+  }));
   fs.createReadStream(entry.file).pipe(res);
 }
 
@@ -1225,10 +1490,10 @@ function tuningNotes() {
   return modelTuning(config).notes;
 }
 
-function systemPrompt() {
+function systemPrompt(workspace = config.workspace) {
   return [
     "你是 RUN-LITE，跑在用户自己的 Windows 上的桌面代理。",
-    `当前工作区是 ${config.workspace}。`,
+    `当前工作区是 ${workspace}。`,
     "用中文回答，先给结论，句子短，不要寒暄。",
     "查看目录、读取文件、搜索文本、写入文件、替换文本、运行命令，都调用对应工具，不要编造文件内容和命令输出。",
     "改已有文件时用替换文本，原文要唯一。不要为了一处修改去整文件覆盖。",
@@ -1236,11 +1501,18 @@ function systemPrompt() {
     "图形界面这一步还没有接上，不要假装已经点击了鼠标。",
     "需要分头查文件时，调用子智能体，不要把整段历史塞给它。",
     ...tuningNotes(),
+    projectMemory(workspace).block,
   ].join("");
 }
 
+// 本地压缩工具只管 context.mjs 的摘要块；引擎接管时这些工具交给 bili，不再重复给模型。
+const LOCAL_CONTEXT_TOOLS = new Set(["compress", "decompress", "search_context", "acp_status"]);
+
 function enabledTools() {
-  return tools.filter((tool) => config.skills[tool.id] !== false);
+  const managed = engineActive();
+  return tools.filter(
+    (tool) => config.skills[tool.id] !== false && !(managed && LOCAL_CONTEXT_TOOLS.has(tool.id)),
+  );
 }
 
 function clipModel(text) {
@@ -1249,7 +1521,12 @@ function clipModel(text) {
 }
 
 async function streamModel(messages, send, _isAborted, signal, toolDefs, sendThink, sessionId = "", overrides = null) {
-  return streamChat({ config: overrides ? { ...config, ...overrides } : config, messages, tools: toolDefs, send, sendThink, signal, sessionId });
+  // 引擎还没起来时先等它：本轮一旦直连就绕过了压缩。
+  if (engineWanted() && !bili.active() && !overrides?.bypassEngine) await bili.ensure().catch(() => {});
+  const result = await streamChat({ config: overrides ? { ...config, ...overrides } : config, messages, tools: toolDefs, send, sendThink, signal, sessionId });
+  // 引擎自己记账：拉一次真实字节数，给上下文面板和下一轮投影用。
+  if (bili.active() && sessionId) void bili.refreshSession(`arca-${sessionId}`);
+  return result;
 }
 
 function toolFile(toolId, args, workspace = config.workspace) {
@@ -1275,11 +1552,24 @@ function safePreview(toolDef, args) {
 async function performTool(session, assistant, plan, emit, isAborted, signal, mode, toolDef, args, depth = 0) {
   // 每个会话锁住自己的 workspace：切换会话/工作区不能改变正在跑的工具落点。
   const workspace = session.workspace || config.workspace;
-  const toolConfig = workspace && workspace !== config.workspace ? { ...config, workspace } : config;
+  const baseConfig = workspace && workspace !== config.workspace ? { ...config, workspace } : config;
+  // QQ 通道用自己的沙箱档位，和桌面这边互不影响。
+  const qqChannel = session.channel === "qq";
+  const toolConfig = qqChannel ? { ...baseConfig, sandbox: { ...config.sandbox, ...config.qq?.sandbox } } : baseConfig;
+  // 权限分级：只读工具默认不问（autoRead 可关）；点过「总是允许」的规则也不再问。
+  const autoRead = config.permissions?.autoRead !== false;
+  // QQ 通道默认「完全允许」：手机上弹不出审批卡，等十分钟等于把回合卡死。
+  // owner 号默认信任：即使全局把 autoApprove 关了，也不让主人卡在手机上没法审批。
+  const channelAuto = qqChannel && (config.qq?.autoApprove !== false || qqRole(config.qq, session.qqUser) === "owner");
+  const needsApproval =
+    !channelAuto &&
+    mode === "approve" &&
+    !(autoRead && toolDef.risk === "read") &&
+    !permissionAllows(config.permissions, toolDef.id, args);
   const step = {
     id: randomUUID(),
     label: toolDef.planLabel,
-    state: mode === "approve" ? "wait" : "run",
+    state: needsApproval ? "wait" : "run",
   };
   const replyIndex = plan.findIndex((item) => item.id === "reply");
   plan.splice(replyIndex === -1 ? plan.length : replyIndex, 0, step);
@@ -1287,7 +1577,7 @@ async function performTool(session, assistant, plan, emit, isAborted, signal, mo
     id: randomUUID(),
     name: toolDef.name,
     risk: toolDef.risk,
-    state: mode === "approve" ? "need_approval" : "running",
+    state: needsApproval ? "need_approval" : "running",
     summary: safePreview(toolDef, args),
   };
   const target = toolFile(toolDef.id, args, workspace);
@@ -1297,20 +1587,42 @@ async function performTool(session, assistant, plan, emit, isAborted, signal, mo
   emit("tool", tool);
   saveSessionsSoon();
 
-  if (mode === "approve") {
+  if (needsApproval) {
     session.status = "attention";
     session.pendingTool = tool.id;
+    // 记住这一步是谁、要干什么：用户点「总是允许」时要拿它折算一条规则。
+    pendingArgs.set(tool.id, { toolId: toolDef.id, args });
+    // 绑了 QQ 就顺手推一条，人不在电脑前也能拍板。
+    if (session.qqUser) {
+      void sendQqNotice(
+        config.qq,
+        session.qqUser,
+        `需要你点头：${tool.name}\n${tool.summary ?? ""}\n\n回「1」允许，「2」拒绝。`,
+      );
+    }
     emit("status", { status: "attention" });
     // 页面关掉或者连接断了，这个等待必须自己结束，否则会话会永远卡在「等你点头」
     const approved = await new Promise((resolve) => {
-      waiters.set(tool.id, resolve);
-      const quit = () => resolve("broken");
+      let settled = false;
+      let timer = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(value);
+      };
+      // 没有人点、页面只是挂着不关时，也必须自己结束，否则会话永远卡在 attention。
+      timer = setTimeout(() => finish("timeout"), 10 * 60 * 1000);
+      timer.unref?.();
+      waiters.set(tool.id, finish);
+      const quit = () => finish("broken");
       if (signal) {
         if (signal.aborted) quit();
         else signal.addEventListener("abort", quit, { once: true });
       }
     });
     waiters.delete(tool.id);
+    pendingArgs.delete(tool.id);
     session.pendingTool = null;
     if (approved === "broken") {
       tool.state = "denied";
@@ -1322,6 +1634,15 @@ async function performTool(session, assistant, plan, emit, isAborted, signal, mo
       return { aborted: true };
     }
     if (isAborted()) return { aborted: true };
+    if (approved === "timeout") {
+      tool.state = "denied";
+      tool.summary = "批准超时（10 分钟），这一步没有执行";
+      step.state = "done";
+      emit("tool", tool);
+      saveSessionsSoon();
+      emit("plan", { steps: plan });
+      return { denied: true, context: "批准超时，用户没有回应，这一步没有执行。" };
+    }
     if (!approved) {
       tool.state = "denied";
       tool.summary = "已拒绝";
@@ -1415,8 +1736,39 @@ async function runLocal(session, assistant, plan, emit, isAborted, signal, text,
   return isAborted() ? "aborted" : "ok";
 }
 
-async function runModel(session, assistant, plan, emit, isAborted, signal, mode, sendToken) {
-  const defs = mode === "ask" ? [] : enabledTools();
+// 工作模式的续跑提示：不落盘，只拼进本次请求的 history，
+// 让模型看到目标的当前状态，自己决定下一步，而不是每段都等我再发一句。
+function driveNudge(drive, index, total, goal) {
+  const head = `继续推进（第 ${index}/${total} 段，工作模式：${drive === "create" ? "创造模式" : "任务推进"}）。`;
+  const rules =
+    drive === "create"
+      ? [
+          "1. 先读上面的目标和任务，自己决定下一件最有价值的改进；目标已经完成，就用 update_goal 写一个更具体的子目标接着做。",
+          "2. 每一段至少落地一处具体变化（写文件、改文件或运行验证），不要只做分析。",
+          "3. 需要我拍板取舍时才停下来提问；不要问「要不要继续」。",
+          "4. 目标真的走完了，用 update_goal 把 status 设为 done，再用一两句中文收尾。",
+        ]
+      : [
+          "1. 先判断目标是否需要更新：需要就调用 update_goal 写明 objective、status 和 tasks。",
+          "2. 然后直接做下一件最能推进目标的事；不要问「要不要继续」。",
+          "3. 目标已完成或确实没有能推进的事，就调用 update_goal 把 status 设为 done，再给一句收尾。",
+        ];
+  return [head, `\n当前目标：\n${renderGoal(goal ?? null)}\n`, ...rules].join("\n");
+}
+
+// 开跑前先告诉模型「这一轮可以自己接着做」，否则它还是回一句就收工。
+function driveBrief(drive) {
+  if (drive === "create") {
+    return "（当前工作模式是「创造模式」。这不是一句话就能答完的事：先用 update_goal 把目标和任务写清楚，然后自己一段一段往下做，做到目标完成再用 update_goal 标 done。只有需要我拍板的取舍才停下来问。）";
+  }
+  return "（当前工作模式是「任务推进」。先用 update_goal 把目标拆成几项任务，然后直接动手做，不要说「要不要继续」。目标完成后再把 status 设为 done。）";
+}
+
+async function runModel(session, assistant, plan, emit, isAborted, signal, mode, sendToken, drive = "once") {
+  // 「只出方案」只给只读工具，写操作在执行处也会被拦下。
+  const readOnly = drive === "plan";
+  const defs =
+    mode === "ask" ? [] : readOnly ? enabledTools().filter((tool) => tool.risk === "read") : enabledTools();
   let packed = projection(session, mode, assistant.id);
   session.context = packed.view;
   emit("context", packed.view);
@@ -1429,6 +1781,17 @@ async function runModel(session, assistant, plan, emit, isAborted, signal, mode,
     return isAborted() ? "aborted" : "ok";
   }
   let history = packed.messages;
+  if (readOnly) {
+    history = history.concat([
+      {
+        role: "user",
+        content:
+          "（当前工作模式是「只出方案」：只读工具可用，写文件和执行命令被禁用。请只读、只分析，把方案和要改的具体位置写清楚，不要动手改。）",
+      },
+    ]);
+  } else if (drive === "task" || drive === "create") {
+    history = history.concat([{ role: "user", content: driveBrief(drive) }]);
+  }
   let hitLimit = false;
   // 输出额度被思考吃干净时，换一条不思考的通道补一次，并留下可见说明。
   let quietRetried = false;
@@ -1442,94 +1805,137 @@ async function runModel(session, assistant, plan, emit, isAborted, signal, mode,
 
   const truncated = (result) => result.finish === "length" || result.finish === "max_tokens";
 
-  const maxRounds = 12;
-  for (let round = 0; round < maxRounds; round += 1) {
+  const maxRounds = 24;
+  // 询问模式没有工具可用，续跑只会重复空话，直接压成一段。
+  const totalSegments = mode === "ask" ? 1 : Math.max(1, DRIVE_LIMITS[drive] ?? 1);
+  const autoSegments = totalSegments - 1;
+  let idleSegments = 0;
+  let lastReply = "";
+
+  for (let segment = 0; segment < totalSegments; segment += 1) {
     if (isAborted()) return "aborted";
-    const reply = plan.find((step) => step.id === "reply");
-    if (reply) reply.state = "run";
-    emit("plan", { steps: plan });
-    let result = await streamModel(withAttachmentContent(history), sendToken, isAborted, signal, defs, sendThink, session.id);
-    if (result.usage) {
-      session.lastUsage = { ...result.usage, at: Date.now() };
-      emit("usage", session.lastUsage);
+    if (segment > 0) {
+      // 上一段说完就停；目标已完成，或连续两段没做事，就不再自己往下接。
+      if (session.goal?.status === "done" || idleSegments >= 2) break;
+      const step = { id: `drive-${segment}`, label: `自动推进 ${segment}/${autoSegments}`, state: "run" };
+      const existing = plan.find((item) => item.id === step.id);
+      if (existing) existing.state = "run";
+      else plan.push(step);
+      emit("plan", { steps: plan });
+      await speak(sendToken, `\n\n▶ 自动推进 ${segment}/${autoSegments}\n\n`, isAborted);
+      if (isAborted()) return "aborted";
+      history = history.concat([
+        ...(lastReply ? [{ role: "assistant", content: lastReply }] : []),
+        { role: "user", content: driveNudge(drive, segment, autoSegments, session.goal) },
+      ]);
     }
-    if (isAborted()) return "aborted";
-    if (!result.toolCalls.length && !String(result.content ?? "").trim() && truncated(result) && !quietRetried) {
-      // 典型形态：reasoning_content 把 max_tokens 全用光，正文一个字都没有。
-      // 关掉思考、清掉思考深度重跑同一轮，让额度落到正文上。
-      quietRetried = true;
-      emit("think", { text: "\n\n（这一轮输出额度全被思考用掉了，正在关掉思考重试。）\n" });
-      let retry = null;
-      try {
-        retry = await streamModel(withAttachmentContent(history), sendToken, isAborted, signal, defs, sendThink, session.id, {
-          thinking: false,
-          effort: "",
-        });
-      } catch (error) {
-        if (isAborted() || error?.name === "AbortError") return "aborted";
-        retry = null;
-      }
-      if (retry?.usage) {
-        session.lastUsage = { ...retry.usage, at: Date.now() };
+    lastReply = "";
+    const goalAtStart = session.goal?.updatedAt ?? 0;
+    let segmentTools = 0;
+
+    for (let round = 0; round < maxRounds; round += 1) {
+      if (isAborted()) return "aborted";
+      const reply = plan.find((stepItem) => stepItem.id === "reply");
+      if (reply) reply.state = "run";
+      emit("plan", { steps: plan });
+      let result = await streamModel(withAttachmentContent(history), sendToken, isAborted, signal, defs, sendThink, session.id);
+      if (result.usage) {
+        session.lastUsage = { ...result.usage, ms: result.ms ?? 0, at: Date.now() };
         emit("usage", session.lastUsage);
       }
       if (isAborted()) return "aborted";
-      if (retry && (String(retry.content ?? "").trim() || retry.toolCalls.length)) result = retry;
-      else cutNote = "\n\n这一轮模型把输出额度全用在思考上了，正文没有吐出来。可以在设置里调高「输出上限」，或把「思考深度」调低，再发一次。";
-    }
-    if (!result.toolCalls.length) {
-      if (truncated(result) && String(result.content ?? "").trim()) {
-        cutNote = "\n\n（回答写到输出上限被截断了，说「接着写」我继续。）";
-      }
-      hitLimit = false;
-      break;
-    }
-    hitLimit = round === 5;
-    const assistantTurn = {
-      role: "assistant",
-      content: result.content || "",
-    };
-    if (result.thinking) assistantTurn.reasoning_content = result.thinking;
-    if (result.replay) assistantTurn.replay = result.replay;
-    if (result.toolCalls.length) {
-      assistantTurn.tool_calls = result.toolCalls.map((call) => ({
-        id: call.id,
-        type: "function",
-        function: { name: call.name, arguments: call.arguments },
-      }));
-    } else if (result.replay) assistant.replay = result.replay;
-    const exchange = [assistantTurn];
-    let compressed = false;
-    for (const call of result.toolCalls) {
-      if (isAborted()) return "aborted";
-      const toolDef = tools.find((tool) => tool.id === call.name);
-      let context = "";
-      if (!toolDef || config.skills[call.name] === false) {
-        context = "这个技能没有开启，或没有这个工具。";
-      } else {
-        let parsed = {};
+      if (!result.toolCalls.length && !String(result.content ?? "").trim() && truncated(result) && !quietRetried) {
+        // 典型形态：reasoning_content 把 max_tokens 全用光，正文一个字都没有。
+        // 关掉思考、清掉思考深度重跑同一轮，让额度落到正文上。
+        quietRetried = true;
+        emit("think", { text: "\n\n（这一轮输出额度全被思考用掉了，正在关掉思考重试。）\n" });
+        let retry = null;
         try {
-          parsed = JSON.parse(call.arguments || "{}");
-        } catch {
-          context = "工具参数不是合法的 JSON。";
+          retry = await streamModel(withAttachmentContent(history), sendToken, isAborted, signal, defs, sendThink, session.id, {
+            thinking: false,
+            effort: "",
+          });
+        } catch (error) {
+          if (isAborted() || error?.name === "AbortError") return "aborted";
+          retry = null;
         }
-        if (!context) {
-          const outcome = await performTool(session, assistant, plan, emit, isAborted, signal, mode, toolDef, parsed);
-          if (outcome.aborted || isAborted()) return "aborted";
-          context = clipModel(outcome.result?.context || outcome.context || "没有结果。");
-          if (call.name === "compress") compressed = true;
+        if (retry?.usage) {
+          session.lastUsage = { ...retry.usage, ms: retry.ms ?? 0, at: Date.now() };
+          emit("usage", session.lastUsage);
         }
+        if (isAborted()) return "aborted";
+        if (retry && (String(retry.content ?? "").trim() || retry.toolCalls.length)) result = retry;
+        else cutNote = "\n\n这一轮模型把输出额度全用在思考上了，正文没有吐出来。可以在设置里调高「输出上限」，或把「思考深度」调低，再发一次。";
       }
-      exchange.push({ role: "tool", tool_call_id: call.id, content: context });
+      if (!result.toolCalls.length) {
+        if (truncated(result) && String(result.content ?? "").trim()) {
+          cutNote = "\n\n（回答写到输出上限被截断了，说「接着写」我继续。）";
+        }
+        lastReply = String(result.content ?? "").trim();
+        hitLimit = false;
+        break;
+      }
+      segmentTools += result.toolCalls.length;
+      hitLimit = round === maxRounds - 1;
+      const assistantTurn = {
+        role: "assistant",
+        content: result.content || "",
+      };
+      if (result.thinking) assistantTurn.reasoning_content = result.thinking;
+      if (result.replay) assistantTurn.replay = result.replay;
+      if (result.toolCalls.length) {
+        assistantTurn.tool_calls = result.toolCalls.map((call) => ({
+          id: call.id,
+          type: "function",
+          function: { name: call.name, arguments: call.arguments },
+        }));
+      } else if (result.replay) assistant.replay = result.replay;
+      const exchange = [assistantTurn];
+      let compressed = false;
+      for (const call of result.toolCalls) {
+        if (isAborted()) return "aborted";
+        const toolDef = tools.find((tool) => tool.id === call.name);
+        let context = "";
+        if (!toolDef || config.skills[call.name] === false) {
+          context = "这个技能没有开启，或没有这个工具。";
+        } else if (readOnly && toolDef.risk !== "read") {
+          context = "当前是「只出方案」工作模式：写文件和执行命令被禁用。把这一步写进方案里，不要执行。";
+        } else {
+          let parsed = {};
+          try {
+            parsed = JSON.parse(call.arguments || "{}");
+          } catch {
+            context = "工具参数不是合法的 JSON。";
+          }
+          if (!context) {
+            const outcome = await performTool(session, assistant, plan, emit, isAborted, signal, mode, toolDef, parsed);
+            if (outcome.aborted || isAborted()) return "aborted";
+            context = clipModel(outcome.result?.context || outcome.context || "没有结果。");
+            if (call.name === "compress") compressed = true;
+          }
+        }
+        exchange.push({ role: "tool", tool_call_id: call.id, content: context });
+      }
+      if (compressed) {
+        packed = projection(session, mode, assistant.id);
+        session.context = packed.view;
+        emit("context", packed.view);
+        history = packed.messages.concat(exchange);
+      } else {
+        history = history.concat(exchange);
+      }
     }
-    if (compressed) {
-      packed = projection(session, mode, assistant.id);
-      session.context = packed.view;
-      emit("context", packed.view);
-      history = packed.messages.concat(exchange);
-    } else {
-      history = history.concat(exchange);
+
+    // 段末结算：这一段既没动工具、也没改目标，就算空转一段。
+    if (segmentTools === 0 && (session.goal?.updatedAt ?? 0) === goalAtStart) idleSegments += 1;
+    else idleSegments = 0;
+    const done = plan.find((item) => item.id === `drive-${segment}`);
+    if (done) {
+      done.state = "done";
+      emit("plan", { steps: plan });
     }
+    emit("goal", session.goal);
+    if (session.goal?.status === "done") break;
   }
 
   publishContext(session, emit, mode);
@@ -1548,8 +1954,10 @@ function publishContext(session, emit, mode) {
   return packed;
 }
 
-async function runSubagent(args, signal, host) {
-  const task = String(args.task ?? "").trim().slice(0, 2000);
+// 子智能体独立跑：轮次要够它多读几处再下结论，压缩交给引擎。
+const SUBAGENT_ROUNDS = 24;
+
+async function runSubagent(args, signal, host) {  const task = String(args.task ?? "").trim().slice(0, 2000);
   if (!task) throw new Error("没有交给子智能体的任务。");
   if (host?.depth) throw new Error("子智能体不能再派生子智能体。");
   if (!Array.isArray(host.session.subagents)) host.session.subagents = [];
@@ -1565,8 +1973,15 @@ async function runSubagent(args, signal, host) {
   };
   host.session.subagents.push(agent);
   host.emit("subagent", { toolId: host.toolId, ...agent, text: `正在单独处理：${task.slice(0, 80)}` });
-  const allowed = fileTools.filter((tool) => config.skills[tool.id] !== false);
+  const allowed = [...fileTools, ...exploreTools].filter((tool) => config.skills[tool.id] !== false);
   let speech = "";
+  // 子智能体的真实用量：每轮接口返回的 prompt+completion 累计，别再按字数估。
+  let used = 0;
+  const addUsage = (result) => {
+    const usage = result?.usage;
+    if (!usage) return;
+    used += Number(usage.total ?? 0) || Number(usage.prompt ?? 0) + Number(usage.completion ?? 0);
+  };
   if (!config.apiKey) {
     const intent = localIntent(task);
     const toolDef = intent && allowed.find((tool) => tool.id === intent.id);
@@ -1593,15 +2008,37 @@ async function runSubagent(args, signal, host) {
       speech = outcome.result?.speech || outcome.context || "子智能体没有结果。";
     }
   } else {
+    const memory = projectMemoryBrief(host.session?.workspace || config.workspace);
     const messages = [
       {
         role: "system",
-        content: "你是 RUN-LITE 的子智能体。只完成这一件小事，用中文，先给结论。不要派生子智能体，不要压缩上下文。",
+        content:
+          "你是 RUN-LITE 的子智能体。只完成这一件小事，用中文，先给结论。不要派生子智能体。手上有目录、读取、搜索、通配、正则、写入、替换和命令工具，多读几处再下结论。" +
+          (memory ? `\n\n${memory}` : ""),
       },
       { role: "user", content: task },
     ];
-    for (let round = 0; round < 6; round += 1) {
+    // 子智能体也要管上下文：轮次一多，先把较早的工具结果收短，最近的保持原样。
+    const subagentTokens = () =>
+      messages.reduce(
+        (sum, message) => sum + estimateTokens(message.content || "") + estimateTokens(JSON.stringify(message.tool_calls || "")),
+        0,
+      );
+    const compactSubagent = () => {
+      const budget = Math.max(6000, Math.round(providerProfile(config).contextLimit * 0.55));
+      if (subagentTokens() <= budget) return;
+      const toolIndexes = messages.map((message, index) => (message.role === "tool" ? index : -1)).filter((index) => index >= 0);
+      for (const index of toolIndexes.slice(0, Math.max(0, toolIndexes.length - 3))) {
+        const message = messages[index];
+        if (message.content.length > 400) {
+          message.content = `${message.content.slice(0, 400)}\n…（较早的工具结果已省略，需要时重新读取）`;
+        }
+      }
+    };
+    for (let round = 0; round < SUBAGENT_ROUNDS; round += 1) {
+      compactSubagent();
       const result = await streamModel(messages, () => {}, host.isAborted, signal, allowed, undefined, host.session?.id ?? "");
+      addUsage(result);
       if (host.isAborted()) {
         const error = new Error("已停止");
         error.name = "AbortError";
@@ -1655,10 +2092,11 @@ async function runSubagent(args, signal, host) {
         messages.push({ role: "tool", tool_call_id: call.id, content: context });
       }
     }
-    if (!speech) speech = "子智能体连续调用工具到了上限。";
+    if (!speech) speech = `子智能体连续调用工具到了上限（${SUBAGENT_ROUNDS} 轮）。`;
   }
   const detail = speech.slice(0, 1500);
   agent.state = "done";
+  agent.tokens = used;
   agent.summary = speech.replace(/\s+/g, " ").slice(0, 240);
   agent.detail = speech.slice(0, 4000);
   agent.endedAt = Date.now();
@@ -1669,6 +2107,8 @@ async function runSubagent(args, signal, host) {
 
 async function runTurn(session, body, emit, isAborted, signal) {
   const mode = ["ask", "approve", "auto"].includes(body.mode) ? body.mode : "approve";
+  const drive = normalizeDrive(body.drive, session.drive ?? config.drive);
+  session.drive = drive;
   const attachmentIds = Array.isArray(body.attachments) ? body.attachments.map((item) => String(item)).slice(0, 16) : [];
   const attachmentList = attachmentIds
     .map((id) => fileIndex[id])
@@ -1712,7 +2152,7 @@ async function runTurn(session, body, emit, isAborted, signal) {
 
   try {
     const outcome = config.apiKey
-      ? await runModel(session, assistant, plan, emit, isAborted, signal, mode, sendToken)
+      ? await runModel(session, assistant, plan, emit, isAborted, signal, mode, sendToken, drive)
       : await runLocal(session, assistant, plan, emit, isAborted, signal, text, mode, sendToken);
     if (outcome === "aborted" || isAborted()) {
       noteWarning(session, "aborted", "任务已手动停止。");
@@ -1720,11 +2160,14 @@ async function runTurn(session, body, emit, isAborted, signal) {
       session.pendingTool = null;
       session.updatedAt = Date.now();
       emit("warning", session.lastWarning);
+      // 中断的回合也烧了 token，先把这一轮已有的输出记进账本，否则会永久漏记。
+      usage.record(session, userMessage.seq);
       writeJson(SESSIONS_PATH, sessions);
       return;
     }
     finish(session, plan, emit);
     usage.record(session, userMessage.seq);
+    if (engineActive()) void bili.refreshSession(`arca-${session.id}`);
   } catch (error) {
     if (isAborted() || error?.name === "AbortError") {
       noteWarning(session, "aborted", "任务已中断。");
@@ -1732,9 +2175,12 @@ async function runTurn(session, body, emit, isAborted, signal) {
       session.pendingTool = null;
       session.updatedAt = Date.now();
       emit("warning", session.lastWarning);
+      usage.record(session, userMessage.seq);
       writeJson(SESSIONS_PATH, sessions);
       return;
     }
+    // 报错也要把已经产生的输出记进账本，别让 token 白烧。
+    usage.record(session, userMessage.seq);
     throw error;
   }
 }
@@ -1758,10 +2204,254 @@ function finish(session, plan, emit) {
   emit("status", { status: "idle" });
   emit("done", { session: publicSession(session) });
   writeJson(SESSIONS_PATH, sessions);
+  // 从 QQ 发起的回合，做完把结果回推到那个号上。
+  if (session.qqUser) {
+    const last = [...session.messages].reverse().find((message) => message.role === "assistant");
+    const text = String(last?.content ?? "").trim();
+    if (text) void sendQqNotice(config.qq, session.qqUser, text);
+  }
 }
 
 function findSession(id) {
   return sessions.find((item) => item.id === decodeURIComponent(id));
+}
+
+// 每个 QQ 号一个自己的文件夹：<QQ 通道工作区>\<号>，这样多个号的文件不会混在一起。
+function qqAccountWorkspace(userId) {
+  const root = config.qq?.workspace || path.join(DATA, "qq");
+  const account = String(userId ?? "").replace(/[^\d]/g, "") || "unknown";
+  const dir = path.join(root, account);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (error) {
+    console.error("[qq] 建工作区失败", error);
+  }
+  return dir;
+}
+
+// QQ 发来一句话：找一个跟这个号绑定的会话，没有就新建，然后照常走一轮。
+// 只有 owner 号能用的管理命令：改设置不用回电脑前，QQ 里一句话就行。
+const QQ_ADMIN = {
+  help: ["help", "帮助"],
+  model: ["model", "模型"],
+  drive: ["drive", "驱动"],
+  engine: ["engine", "引擎"],
+  approve: ["approve", "审批", "免审批"],
+  allow: ["allow", "白名单"],
+  role: ["role", "权限"],
+  qq: ["qq"],
+};
+
+async function qqAdmin(userId, text) {
+  const raw = String(text ?? "").trim();
+  const hit = raw.match(/^[\/／]([^\s]+)\s*([\s\S]*)$/);
+  if (!hit) return false;
+  const alias = hit[1].toLowerCase();
+  const rest = hit[2].trim();
+  const cmd = Object.entries(QQ_ADMIN).find(([, names]) => names.includes(alias))?.[0] ?? "";
+  const reply = (line) => sendPrivate(config.qq, userId, line).catch(() => {});
+  const save = () => writeJson(CONFIG_PATH, config);
+  const allowsOn = (value) => /^(on|1|开|打开|yes)$/i.test(String(value ?? "").trim());
+  switch (cmd) {
+    case "help":
+      await reply(
+        [
+          "我是管理员命令（只有 owner 号能用）：",
+          "/model [名字] — 看 / 换模型",
+          "/drive [once|task|create|plan] — 看 / 换驱动",
+          "/engine [on|off] — 看 / 切上下文引擎",
+          "/approve [on|off] — 免审批开关",
+          "/allow add|remove <号> — 白名单",
+          "/role <号> owner|member — 号的权利",
+          "/qq [on|off] — QQ 桥开关",
+        ].join("\n"),
+      );
+      return true;
+    case "model": {
+      const choices = Array.isArray(config.modelChoices) ? config.modelChoices : [];
+      const profiles = Object.keys(config.modelProfiles ?? {});
+      const pool = choices.length ? choices : profiles;
+      if (!rest) {
+        await reply(`现在的模型：${config.model}\n可用：${pool.join("、") || "（还没配清单）"}`);
+        return true;
+      }
+      const target = pool.find((name) => name.toLowerCase() === rest.toLowerCase());
+      if (!target) {
+        await reply(`没有这个模型：${rest}\n可用：${pool.join("、") || "（还没配清单）"}`);
+        return true;
+      }
+      config.model = target;
+      save();
+      await reply(`模型换成 ${target} 了，下一轮生效。`);
+      return true;
+    }
+    case "drive": {
+      if (!rest) {
+        await reply(`现在的驱动：${config.drive}\n可选：${DRIVE_VALUES.join(" / ")}`);
+        return true;
+      }
+      const value = rest.toLowerCase();
+      if (!DRIVE_VALUES.includes(value)) {
+        await reply(`没有这个驱动：${rest}\n可选：${DRIVE_VALUES.join(" / ")}`);
+        return true;
+      }
+      config.drive = value;
+      const own = sessions.find((item) => item.qqUser === String(userId));
+      if (own) own.drive = value;
+      save();
+      if (own) writeJson(SESSIONS_PATH, sessions);
+      await reply(`驱动换成 ${value} 了。`);
+      return true;
+    }
+    case "engine": {
+      if (!rest) {
+        await reply(`现在的引擎：${config.engine ?? "bili"}（bili = billion-context，local = 本地压缩）`);
+        return true;
+      }
+      const local = /^(off|local|本地|关)$/i.test(rest);
+      config.engine = local ? "local" : "bili";
+      save();
+      applyEngine();
+      if (config.engine === "bili") await bili.ensure().catch(() => {});
+      await reply(local ? "引擎切回本地压缩了。" : "引擎切到 billion-context 了。");
+      return true;
+    }
+    case "approve": {
+      if (!rest) {
+        await reply(`免审批现在${config.qq?.autoApprove !== false ? "开着" : "关着"}。发 /approve on 或 /approve off 改。`);
+        return true;
+      }
+      config.qq = normalizeQq({ ...config.qq, autoApprove: allowsOn(rest) });
+      save();
+      await reply(`免审批${config.qq.autoApprove ? "开着" : "关着"}了。`);
+      return true;
+    }
+    case "allow": {
+      const [, action, target] = rest.match(/^(add|remove|\+|删除|加|移除)?\s*([\d\s,，]*)$/i) ?? [];
+      const ids = String(target ?? "").split(/[\s,，]+/).map((id) => id.replace(/[^\d]/g, "")).filter(Boolean);
+      if (!ids.length) {
+        await reply(`白名单：${(config.qq?.allow ?? []).join("、") || "（空）"}\n用法：/allow add 123456`);
+        return true;
+      }
+      const list = new Set(config.qq?.allow ?? []);
+      const removing = /^(remove|删除|-|移除)$/i.test(String(action ?? ""));
+      for (const id of ids) {
+        if (removing) list.delete(id);
+        else list.add(id);
+      }
+      config.qq = normalizeQq({ ...config.qq, allow: [...list] });
+      save();
+      await reply(`白名单：${config.qq.allow.join("、") || "（空）"}`);
+      return true;
+    }
+    case "role": {
+      const [targetId, role] = rest.split(/\s+/).map((part) => part.trim());
+      const id = String(targetId ?? "").replace(/[^\d]/g, "");
+      const value = String(role ?? "").toLowerCase();
+      if (!id || !["owner", "member"].includes(value)) {
+        await reply(
+          `现在：${(config.qq?.users ?? []).map((item) => `${item.id}=${item.role}`).join("、") || "（都是 member）"}\n用法：/role 123456 owner`,
+        );
+        return true;
+      }
+      const users = (config.qq?.users ?? []).filter((item) => item.id !== id);
+      users.push({ id, role: value });
+      config.qq = normalizeQq({ ...config.qq, users });
+      save();
+      // 已经存在的会话跟着换落点，不然改完权限还得等新会话才生效。
+      const own = sessions.find((item) => item.qqUser === id);
+      if (own) {
+        own.qqRole = value;
+        own.workspace = value === "owner" ? config.workspace : qqAccountWorkspace(id);
+        writeJson(SESSIONS_PATH, sessions);
+      }
+      await reply(`${id} 现在是 ${value} 了。`);
+      return true;
+    }
+    case "qq": {
+      if (!rest) {
+        await reply(`QQ 桥现在${config.qq?.enabled ? "开着" : "关着"}。`);
+        return true;
+      }
+      config.qq = normalizeQq({ ...config.qq, enabled: allowsOn(rest) });
+      save();
+      await reply(config.qq.enabled ? "QQ 桥打开了。" : "QQ 桥关掉了。");
+      return true;
+    }
+    default:
+      await reply("没认出来这条命令，发 /help 看看。");
+      return true;
+  }
+}
+
+// QQ 发来一句话：找一个跟这个号绑定的会话，没有就新建，然后照常走一轮。
+async function qqTurn(userId, text) {
+  const id = String(userId);
+  const role = qqRole(config.qq, id);
+  let session = sessions.find((item) => item.qqUser === id);
+  if (!session) {
+    // owner 落到主工作区；访客还是自己的目录，互不打扰。
+    const workspace = role === "owner" ? config.workspace || qqAccountWorkspace(id) : qqAccountWorkspace(id);
+    session = {
+      id: randomUUID(),
+      title: `QQ · ${id}`,
+      status: "idle",
+      surface: "agent",
+      workspace,
+      channel: "qq",
+      qqRole: role,
+      updatedAt: Date.now(),
+      messages: [],
+      plan: [],
+      qqUser: id,
+    };
+    if (config.drive) session.drive = config.drive;
+    sessions.unshift(session);
+    writeJson(SESSIONS_PATH, sessions);
+  }
+  session.qqRole = role;
+  const answer = String(text ?? "").trim();
+  // 管理员命令：先拦下来，别当成问题喂给模型。
+  if (/^[\/／]/.test(answer)) {
+    if (role === "owner") {
+      if (await qqAdmin(id, answer)) return;
+    } else {
+      await sendPrivate(config.qq, id, "这个号没有管理员权限。要改设置，让主人发 /help。").catch(() => {});
+      return;
+    }
+  }
+  // 「1 / 2」是回答等待中的审批，别把它当成新问题喂给模型。
+  const waiting = session.pendingTool ? waiters.get(session.pendingTool) : null;
+  if (waiting && /^(1|2|允许|同意|拒绝|不许|yes|no)$/i.test(answer)) {
+    const approved = answer === "1" || /^(允许|同意|yes)$/i.test(answer);
+    waiting(approved);
+    await sendPrivate(config.qq, id, approved ? "好，继续。" : "好，停下。").catch(() => {});
+    return;
+  }
+  if (session.status === "running") {
+    await sendPrivate(config.qq, id, "上一轮还在跑，等它收尾我再接这句。").catch(() => {});
+    return;
+  }
+  // 从 QQ 来的回合没人盯着屏幕，按「批准」走；过程和结果都发到会话总线上，桌面同步可见。
+  const emit = (event, data) => publish(session.id, event, data);
+  await runTurn(session, { text: answer, mode: "approve", drive: session.drive ?? config.drive }, emit, () => false, null);
+}
+
+// ---- 跨源访问白名单 ----
+// 之前每个响应都硬写 `access-control-allow-origin: *`，浏览器里任意站点的脚本都能
+// fetch(http://127.0.0.1:3871/sessions) 拿走全部会话。现在只回显白名单里的 Origin：
+// 没有 Origin（curl、同源、桌面壳的部分请求）照常放行且不加这个头；白名单外的 Origin 直接 403。
+const CORS_ALLOWED = new Set([
+  "null", // Electron 里 file:// 页面发起的 fetch，Origin 就是字符串 "null"
+  `http://localhost:${PORT}`,
+  `http://127.0.0.1:${PORT}`,
+  "http://localhost:5173", // vite dev
+  "http://127.0.0.1:5173",
+]);
+
+function corsHeaders(res, extra = {}) {
+  if (!res.corsOrigin) return extra;
+  return { ...extra, "access-control-allow-origin": res.corsOrigin, vary: "Origin" };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1771,12 +2461,39 @@ const server = http.createServer(async (req, res) => {
     url.pathname = url.pathname.slice(4) || "/";
   }
 
+  const origin = req.headers.origin;
+  const fromSandboxedFrame = origin === "null" && req.headers["sec-fetch-site"] === "cross-site";
+  if (origin && (!CORS_ALLOWED.has(origin) || fromSandboxedFrame)) {
+    res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: "跨源请求被拒绝：Origin 不在白名单里" }));
+    return;
+  }
+  res.corsOrigin = origin || "";
+
+  // 桌面壳退出前先打这个：落盘再退，避免 taskkill /F 截断正在写的 sessions.json。
+  // 只认自定义头：浏览器跨源请求要先过预检，而 OPTIONS 的 allow-headers 里没有它。
+  if (req.method === "POST" && url.pathname === "/shutdown") {
+    if (req.headers["x-arca-shutdown"] !== "1") {
+      res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "forbidden" }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ ok: true }));
+    try {
+      writeJson(SESSIONS_PATH, sessions);
+    } catch {
+      // 落盘失败也要退
+    }
+    setTimeout(() => process.exit(0), 50);
+    return;
+  }
+
   if (req.method === "OPTIONS") {
-    res.writeHead(204, {
-      "access-control-allow-origin": "*",
+    res.writeHead(204, corsHeaders(res, {
       "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
       "access-control-allow-headers": "content-type",
-    });
+    }));
     res.end();
     return;
   }
@@ -1792,9 +2509,116 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/engine") {
+      const session = new URL(req.url, "http://127.0.0.1").searchParams.get("session");
+      const stats = await bili.stats(session ? `arca-${session}` : "");
+      sendJson(res, 200, {
+        ...publicEngineInfo(),
+        bili: biliSummary(stats),
+        session: session ? `arca-${session}` : "",
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/engine") {
+      const body = await readBody(req);
+      config.engine = body.enabled === false ? "local" : "bili";
+      writeJson(CONFIG_PATH, config);
+      applyEngine();
+      if (config.engine === "bili") await bili.ensure().catch(() => {});
+      sendJson(res, 200, publicConfig());
+      return;
+    }
+
+    // NapCat（OneBot 11）反向上报：在 QQ 里说一句就开一个回合，回「1 / 2」还能拍板。
+    if (req.method === "POST" && url.pathname === "/qq/event") {
+      const body = await readBody(req);
+      if (!verifySecret(config.qq, req.headers.authorization ?? req.headers["x-arca-qq-secret"])) {
+        sendJson(res, 403, { error: "校验串不对" });
+        return;
+      }
+      const event = body && typeof body === "object" ? body : {};
+      if (event.post_type !== "message") {
+        sendJson(res, 200, { ok: true, ignored: event.post_type ?? "unknown" });
+        return;
+      }
+      const userId = String(event.user_id ?? "");
+      if (!config.qq.enabled) {
+        sendJson(res, 200, { ok: true, ignored: "qq-disabled" });
+        return;
+      }
+      if (!allowedUser(config.qq, userId)) {
+        sendJson(res, 403, { error: "这个号不在白名单里" });
+        return;
+      }
+      const text = eventText(event);
+      if (!text) {
+        sendJson(res, 200, { ok: true, ignored: "empty" });
+        return;
+      }
+      // OneBot 那边等不了太久，先回执，真正干活放到后台。
+      sendJson(res, 200, { ok: true });
+      void qqTurn(userId, text).catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        void sendPrivate(config.qq, userId, `出错了：${message}`).catch(() => {});
+      });
+      return;
+    }
+
+    // 设置页点「发一条测试」：验证地址、token、白名单三件事是不是都通。
+    if (req.method === "POST" && url.pathname === "/qq/test") {
+      const body = await readBody(req);
+      if (!config.qq.enabled) throw new Error("先把 QQ 打开再测。");
+      const target = String(body.userId ?? config.qq.allow[0] ?? "").replace(/[^\d]/g, "");
+      if (!target) throw new Error("先在白名单里填一个 QQ 号。");
+      await sendPrivate(config.qq, target, "这是 RUN-LITE 的测试消息。收到了就说明地址、token 和白名单都通了。");
+      sendJson(res, 200, { ok: true, userId: target });
+      return;
+    }
+
+    // NapCat 本体：状态与起停。起停要提权，会弹 UAC，由用户在桌面上点确认。
+    if (req.method === "GET" && url.pathname === "/napcat/status") {
+      sendJson(res, 200, await napcatStatus(config.qq, config.napcat));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/napcat/start") {
+      sendJson(res, 200, await startNapcat(config.qq, config.napcat));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/napcat/stop") {
+      sendJson(res, 200, await stopNapcat(config.napcat));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/napcat/restart") {
+      sendJson(res, 200, await restartNapcat(config.qq, config.napcat));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/napcat/open") {
+      sendJson(res, 200, openWebui(config.napcat));
+      return;
+    }
+
     if (req.method === "PUT" && url.pathname === "/config") {
       const body = await readBody(req);
       const next = { ...config, skills: { ...config.skills }, modelChoices: [...(config.modelChoices ?? [])], providerModels: { ...(config.providerModels ?? {}) } };
+      if (Array.isArray(body.workspaces)) {
+        const list = [];
+        for (const item of body.workspaces) {
+          if (typeof item !== "string" || !item.trim()) continue;
+          const resolved = path.resolve(item.trim());
+          if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+            sendJson(res, 400, { error: `「${resolved}」不存在，或者不是一个文件夹。` });
+            return;
+          }
+          if (!list.includes(resolved)) list.push(resolved);
+        }
+        if (!list.length) {
+          sendJson(res, 400, { error: "至少要留一个文件夹。" });
+          return;
+        }
+        next.workspaces = list;
+        next.workspace = list[0];
+      }
       if (typeof body.workspace === "string" && body.workspace.trim()) {
         const workspace = path.resolve(body.workspace.trim());
         if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
@@ -1802,6 +2626,14 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         next.workspace = workspace;
+        if (!Array.isArray(body.workspaces)) {
+          // 只切「当前文件夹」时保留其它已挂的根，并确保它自己在列表里。
+          const kept = (Array.isArray(next.workspaces) ? next.workspaces : [])
+            .filter((item) => typeof item === "string" && item.trim())
+            .map((item) => path.resolve(item));
+          if (!kept.includes(workspace)) kept.unshift(workspace);
+          next.workspaces = kept;
+        }
       }
       if (typeof body.baseUrl === "string" && body.baseUrl.trim()) {
         let parsed;
@@ -1820,6 +2652,8 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.apiKey === "string") next.apiKey = body.apiKey.trim();
       if (typeof body.thinking === "boolean") next.thinking = body.thinking;
       else if (body.thinking === null) next.thinking = null;
+      if (body.engine === "bili" || body.engine === "local") next.engine = body.engine;
+      if (FILE_OPEN_WAYS.includes(body.fileOpen)) next.fileOpen = body.fileOpen;
       if (body.contextLimit === null) next.contextLimit = null;
       else if (body.contextLimit !== undefined && body.contextLimit !== "") {
         const windowLimit = validWindow(body.contextLimit);
@@ -1870,6 +2704,32 @@ const server = http.createServer(async (req, res) => {
         if (!next.modePresets.some((preset) => preset.id === next.defaultPreset)) {
           next.defaultPreset = next.modePresets[0].id;
         }
+      }
+      if (typeof body.drive === "string" && DRIVE_VALUES.includes(body.drive)) next.drive = body.drive;
+      if (body.permissions && typeof body.permissions === "object") {
+        next.permissions = normalizePermissions(body.permissions);
+      }
+      if (body.sandbox && typeof body.sandbox === "object") {
+        next.sandbox = normalizeSandbox(body.sandbox);
+      }
+      if (body.qq && typeof body.qq === "object") {
+        // token / secret 没出现在这次提交里就沿用旧值，免得改个开关把密钥清空。
+        const merged = { ...next.qq, ...body.qq };
+        if (!("token" in body.qq)) merged.token = next.qq.token;
+        if (!("secret" in body.qq)) merged.secret = next.qq.secret;
+        next.qq = normalizeQq(merged);
+        // QQ 通道要自己的落点：保存时就把目录建出来，省得第一次跑工具才发现没有。
+        if (next.qq.workspace) {
+          try {
+            fs.mkdirSync(next.qq.workspace, { recursive: true });
+          } catch (error) {
+            console.error("[qq] 建工作区失败", error);
+          }
+        }
+      }
+      if (body.napcat && typeof body.napcat === "object") {
+        // 安装目录、快速登录号、QQ 路径都可以从设置页改；缺省字段沿用旧值。
+        next.napcat = normalizeNapcat({ ...next.napcat, ...body.napcat });
       }
       if (typeof body.defaultPreset === "string") {
         if (next.modePresets.some((preset) => preset.id === body.defaultPreset)) next.defaultPreset = body.defaultPreset;
@@ -1934,6 +2794,7 @@ const server = http.createServer(async (req, res) => {
       }
       Object.assign(config, next);
       writeJson(CONFIG_PATH, config);
+      applyEngine();
       sendJson(res, 200, publicConfig());
       return;
     }
@@ -2018,14 +2879,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/files") {
-      sendJson(res, 200, listTree(config, url.searchParams.get("path") ?? ""));
+      try {
+        const { base, rel } = resolveRequestPath(url.searchParams.get("path") ?? "", url.searchParams.get("ws"));
+        sendJson(res, 200, listTree({ ...config, workspace: base }, rel));
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : "读不了这个文件夹。" });
+      }
       return;
     }
 
     if (req.method === "GET" && url.pathname === "/raw") {
       let target;
       try {
-        target = resolveInside(config.workspace, url.searchParams.get("path") || "").full;
+        const { base, rel } = resolveRequestPath(url.searchParams.get("path") || "", url.searchParams.get("ws"));
+        target = resolveInside(base, rel).full;
       } catch (error) {
         sendJson(res, 400, { error: error instanceof Error ? error.message : "路径不对。" });
         return;
@@ -2049,7 +2916,6 @@ const server = http.createServer(async (req, res) => {
         "content-type": mediaType(target),
         "accept-ranges": "bytes",
         "cache-control": "no-cache",
-        "access-control-allow-origin": "*",
       };
       const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ""));
       if (range) {
@@ -2060,29 +2926,32 @@ const server = http.createServer(async (req, res) => {
           res.end();
           return;
         }
-        res.writeHead(206, {
+        res.writeHead(206, corsHeaders(res, {
           ...headers,
           "content-range": `bytes ${start}-${end}/${stat.size}`,
           "content-length": String(end - start + 1),
-        });
+        }));
         fs.createReadStream(target, { start, end }).pipe(res);
         return;
       }
-      res.writeHead(200, { ...headers, "content-length": String(stat.size) });
+      res.writeHead(200, corsHeaders(res, { ...headers, "content-length": String(stat.size) }));
       fs.createReadStream(target).pipe(res);
       return;
     }
 
     if (req.method === "POST" && url.pathname === "/open") {
       const body = await readBody(req);
-      let target;
-      try {
-        target = resolveInside(config.workspace, body.path || body.href || "").full;
-      } catch (error) {
-        sendJson(res, 400, { error: error instanceof Error ? error.message : "路径不对。" });
-        return;
-      }
       const href = typeof body.href === "string" && /^https?:\/\//i.test(body.href) ? body.href : "";
+      let target = "";
+      if (!href) {
+        try {
+          const { base, rel } = resolveRequestPath(body.path || "", body.ws);
+          target = resolveInside(base, rel).full;
+        } catch (error) {
+          sendJson(res, 400, { error: error instanceof Error ? error.message : "路径不对。" });
+          return;
+        }
+      }
       if (href) {
         if (process.platform === "win32") {
           spawn("cmd.exe", ["/c", "start", "", href], { windowsHide: true, detached: true, stdio: "ignore" }).unref();
@@ -2107,7 +2976,6 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/files/find") {
       const query = (url.searchParams.get("q") ?? "").trim().toLowerCase();
-      const root = resolveInside(config.workspace, "").full;
       if (!query) {
         sendJson(res, 200, { files: [] });
         return;
@@ -2127,6 +2995,16 @@ const server = http.createServer(async (req, res) => {
         ".shots",
       ]);
       const files = [];
+      for (const base of rootList()) {
+        let root;
+        try {
+          root = resolveInside(base, "").full;
+        } catch {
+          continue;
+        }
+        walkRoot(root);
+      }
+      function walkRoot(root) {
       const walk = (dir, depth) => {
         if (depth > 8 || files.length >= 60) return;
         let entries = [];
@@ -2142,12 +3020,13 @@ const server = http.createServer(async (req, res) => {
           } else if (!entry.isFile()) {
             continue;
           } else if (path.basename(entry.name).toLowerCase().includes(query) || path.relative(root, full).toLowerCase().includes(query)) {
-            files.push({ path: path.relative(root, full).replace(/\\/g, "/"), name: entry.name, size: entry.size });
+            files.push({ path: full.replace(/\\/g, "/"), name: entry.name, size: entry.size });
           }
           if (files.length >= 60) return;
         }
       };
       walk(root, 0);
+      }
       files.sort((left, right) => {
         const leftBase = left.name.toLowerCase().startsWith(query) ? 0 : 1;
         const rightBase = right.name.toLowerCase().startsWith(query) ? 0 : 1;
@@ -2160,7 +3039,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/file") {
       const asked = (url.searchParams.get("path") ?? "").trim();
       try {
-        const located = resolveInside(config.workspace, asked);
+        const { base, rel } = resolveRequestPath(asked, url.searchParams.get("ws"));
+        const located = resolveInside(base, rel);
         const stat = fs.statSync(located.full);
         if (!stat.isFile()) {
           sendJson(res, 400, { error: "这不是一个文件。" });
@@ -2200,7 +3080,8 @@ const server = http.createServer(async (req, res) => {
       const asked = String(body?.path ?? "").trim();
       const text = typeof body?.text === "string" ? body.text : "";
       try {
-        const located = resolveInside(config.workspace, asked);
+        const { base, rel } = resolveRequestPath(asked, body?.ws);
+        const located = resolveInside(base, rel);
         fs.mkdirSync(path.dirname(located.full), { recursive: true });
         fs.writeFileSync(located.full, text, "utf8");
         sendJson(res, 200, {
@@ -2367,7 +3248,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/usage") {
-      sendJson(res, 200, usage.snapshot());
+      sendJson(res, 200, usage.snapshot(sessions.map((session) => session.id)));
       return;
     }
 
@@ -2476,7 +3357,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       session.updatedAt = Date.now();
-      session.context = projectMessages(session, systemPrompt(), {
+      session.context = projectMessages(session, systemPrompt(session.workspace || config.workspace), {
         nudge: false,
         limit: providerProfile(config).contextLimit,
       }).view;
@@ -2536,7 +3417,7 @@ const server = http.createServer(async (req, res) => {
       };
       ensureSurface(next);
       stamp(next, next.messages[0]);
-      next.context = projectMessages(next, systemPrompt(), { nudge: false, limit: profile.contextLimit }).view;
+      next.context = projectMessages(next, systemPrompt(next.workspace || config.workspace), { nudge: false, limit: profile.contextLimit }).view;
       sessions.push(next);
       writeJson(SESSIONS_PATH, sessions);
       sendJson(res, 201, {
@@ -2556,8 +3437,17 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 409, { error: "没有等待批准的步骤" });
         return;
       }
+      let rule = null;
+      if (body.remember && body.approved) {
+        const meta = pendingArgs.get(body.toolId);
+        if (meta) {
+          config.permissions = rememberPermission(config.permissions, meta.toolId, meta.args);
+          writeJson(CONFIG_PATH, config);
+          rule = config.permissions.always[config.permissions.always.length - 1] ?? null;
+        }
+      }
       resolve(Boolean(body.approved));
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true, rule });
       return;
     }
 
@@ -2580,6 +3470,38 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // 会话长连接：进会话就挂上，QQ 回合、别的窗口的回合都会推过来。
+    const liveStream = url.pathname.match(/^\/sessions\/([^/]+)\/stream$/);
+    if (req.method === "GET" && liveStream) {
+      const session = findSession(liveStream[1]);
+      if (!session) {
+        sendJson(res, 404, { error: "找不到会话" });
+        return;
+      }
+      res.writeHead(200, corsHeaders(res, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      }));
+      res.write(`event: hello\ndata: ${JSON.stringify({ session: publicSession(session) })}\n\n`);
+      const unwatch = subscribe(session.id, (event, data) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      });
+      // 心跳：长连接空太久会被中间层掐掉，桌面会以为会话死了。
+      const beat = setInterval(() => {
+        if (!res.writableEnded) res.write(": ping\n\n");
+      }, 15000);
+      const close = () => {
+        clearInterval(beat);
+        unwatch();
+      };
+      res.on("close", close);
+      res.on("error", close);
+      return;
+    }
+
     const message = url.pathname.match(/^\/sessions\/([^/]+)\/messages$/);
     if (req.method === "POST" && message) {
       const session = findSession(message[1]);
@@ -2592,13 +3514,16 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await readBody(req);
-      res.writeHead(200, {
+      // 桌面在 QQ 会话里说的话也推到那个号上：两端看的是同一份对话。
+      if (session.qqUser && String(body.text ?? "").trim()) {
+        void sendPrivate(config.qq, session.qqUser, `【桌面】\n${String(body.text).trim().slice(0, 900)}`).catch(() => {});
+      }
+      res.writeHead(200, corsHeaders(res, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache, no-transform",
         connection: "keep-alive",
-        "access-control-allow-origin": "*",
         "x-accel-buffering": "no",
-      });
+      }));
       let aborted = false;
       const signal = new AbortController();
       res.on("close", () => {
@@ -2611,10 +3536,12 @@ const server = http.createServer(async (req, res) => {
           if (waiting?.settle) waiting.settle("");
         }
       });
-      const emit = (event, data) => {
-        if (aborted) return;
+      // 统一走会话总线：这条响应只是订阅者之一，别的窗口和 QQ 通道看到的是同一串事件。
+      const unwatch = subscribe(session.id, (event, data) => {
+        if (aborted || res.writableEnded) return;
         res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      };
+      });
+      const emit = (event, data) => publish(session.id, event, data);
       try {
         await runTurn(session, body, emit, () => aborted, signal.signal);
       } catch (error) {
@@ -2631,6 +3558,7 @@ const server = http.createServer(async (req, res) => {
         emit("done", { session: publicSession(session) });
         writeJson(SESSIONS_PATH, sessions);
       } finally {
+        unwatch();
         res.end();
       }
       return;

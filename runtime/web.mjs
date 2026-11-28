@@ -30,22 +30,86 @@ function htmlToText(html) {
     .trim();
 }
 
-async function request(url, ms = 18_000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(url, {
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "user-agent": UA,
-        accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
-        "accept-language": "zh-CN,zh;q=0.9,en;q=0.6",
-      },
-    });
-  } finally {
-    clearTimeout(timer);
+const MAX_BYTES = 5 * 1024 * 1024;
+
+// 只放行公网地址：本机、内网、链路本地一律不抓，避免被一句话引去读本地接口。
+export function blockedHost(hostname) {
+  const host = String(hostname ?? "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host === "0.0.0.0" || host === "::" || host === "::1") return true;
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/.test(host)) return true;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
   }
+  if (/^f[cd][0-9a-f]{0,2}:/.test(host)) return true;
+  if (/^fe80:/.test(host)) return true;
+  return false;
+}
+
+function blockedError(host) {
+  const error = new Error(`不抓本机和内网地址：${host}`);
+  error.blocked = true;
+  return error;
+}
+
+async function request(url, ms = 18_000) {
+  let current = url;
+  for (let hop = 0; hop < 4; hop += 1) {
+    const target = new URL(current);
+    if (blockedHost(target.hostname)) throw blockedError(target.host);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    let response;
+    try {
+      response = await fetch(target, {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "user-agent": UA,
+          accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+          "accept-language": "zh-CN,zh;q=0.9,en;q=0.6",
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    const location = response.headers.get("location");
+    if (response.status >= 300 && response.status < 400 && location) {
+      current = new URL(location, target).href;
+      continue; // 每一跳都重新过 blockedHost
+    }
+    return response;
+  }
+  throw new Error("重定向太多，没有继续跟。");
+}
+
+// 边读边计数，超过上限就断，避免一个链接把内存吃光。
+export async function readLimited(response, max = MAX_BYTES) {
+  const reader = response.body?.getReader?.();
+  if (!reader) return await response.text();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`网页超过 ${Math.round(max / 1024 / 1024)}MB，已停止读取。`);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  text += decoder.decode();
+  return text;
 }
 
 function parseBing(html, count) {
@@ -115,12 +179,13 @@ export const webTools = [
       try {
         response = await request(url);
       } catch (error) {
+        if (error?.blocked) throw error;
         const reason = error?.name === "AbortError" ? "超时" : "网络不通";
         throw new Error(`${reason}，没有打开这个网页：${url}`);
       }
       if (!response.ok) throw new Error(`网页返回 ${response.status}，没有内容可读。`);
       const type = response.headers.get("content-type") || "";
-      const body = await response.text();
+      const body = await readLimited(response);
       const text = /html/i.test(type) ? htmlToText(body) : body.trim();
       const clipped = text.length > 30_000 ? `${text.slice(0, 30_000)}\n…（后面省略）` : text;
       const spoken = text.length > 2500 ? `${text.slice(0, 2500)}\n…` : text;

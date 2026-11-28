@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  getEngine,
   getHandoff,
   installPlugin,
   listPlugins,
@@ -15,6 +16,8 @@ import type {
   ChatMessage,
   Config,
   ContextView,
+  Drive,
+  EngineStatus,
   FileListing,
   Goal,
   Mode,
@@ -299,12 +302,14 @@ export function ContextPane({
   view,
   messages,
   sessionId,
+  engineOn,
   onRestore,
   onHandoff,
 }: {
   view?: ContextView | null;
   messages: ChatMessage[];
   sessionId: string;
+  engineOn?: boolean;
   onRestore: (blockId: string) => void;
   onHandoff: (full: boolean) => Promise<void>;
 }) {
@@ -313,6 +318,31 @@ export function ContextPane({
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState<"" | "copy" | "save" | "new">("");
   const [handoffNote, setHandoffNote] = useState("");
+  const [engine, setEngine] = useState<EngineStatus | null>(null);
+
+  useEffect(() => {
+    if (!engineOn || !sessionId) {
+      setEngine(null);
+      return;
+    }
+    let alive = true;
+    const load = () => {
+      getEngine(sessionId)
+        .then((next) => {
+          if (alive) setEngine(next);
+        })
+        .catch(() => {
+          if (alive) setEngine(null);
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 6000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [engineOn, sessionId]);
+
   if (!view) {
     return <p className="dock-empty">暂无上下文。</p>;
   }
@@ -413,6 +443,17 @@ export function ContextPane({
       <p className="file-hint">
         文本 {view.textTokens} · 工具 {view.toolTokens} · 摘要 {view.summaryTokens} · 已收起 {view.shadowedTokens}
       </p>
+      {engineOn && (
+        <p className="file-hint engine-stat">
+          {engine
+            ? engine.running
+              ? `billion-context ${engine.version} · ${engine.stats?.contextTokens ?? 0} / ${engine.stats?.contextWindow ?? "?"} token · ${engine.stats?.blocks ?? 0} 块 · 命中 ${Math.round(engine.stats?.cacheHitPct ?? 0)}%`
+              : engine.state === "error"
+                ? `billion-context 没起来：${engine.error || "未知错误"}`
+                : "billion-context 未启动"
+            : "正在问 billion-context…"}
+        </p>
+      )}
       <input
         className="context-search"
         value={query}
@@ -622,7 +663,7 @@ export function ToolView({
 }: {
   tool: ToolCard;
   deciding?: boolean;
-  onDecide?: (approved: boolean) => void;
+  onDecide?: (approved: boolean, remember?: boolean) => void;
   onOpenFile?: (path: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -639,6 +680,15 @@ export function ToolView({
         <div className="approval-actions">
           <button className="ghost" type="button" disabled={deciding} onClick={() => onDecide?.(false)}>
             拒绝
+          </button>
+          <button
+            className="ghost always"
+            type="button"
+            disabled={deciding}
+            title="以后同类的操作直接放行，不再询问"
+            onClick={() => onDecide?.(true, true)}
+          >
+            总是允许
           </button>
           <button className="primary" type="button" disabled={deciding} onClick={() => onDecide?.(true)}>
             {deciding ? "稍等" : "允许"}
@@ -687,7 +737,7 @@ export function ToolView({
   );
 }
 
-// 一轮里所有工具调用收进一条「过程」，点标题或单个步骤都能展开；进行中自动打开。
+// 一轮里所有工具调用收进一条「过程」；默认收起，只有需要确认时才自动打开。
 export function ProcessGroup({
   tools,
   running = false,
@@ -698,13 +748,14 @@ export function ProcessGroup({
   tools: ToolCard[];
   running?: boolean;
   deciding?: boolean;
-  onDecide?: (approved: boolean) => void;
+  onDecide?: (approved: boolean, remember?: boolean) => void;
   onOpenFile?: (path: string) => void;
 }) {
-  const [open, setOpen] = useState(running);
+  const [open, setOpen] = useState(false);
+  const waiting = tools.some((tool) => tool.state === "need_approval");
   useEffect(() => {
-    if (running) setOpen(true);
-  }, [running]);
+    if (waiting) setOpen(true);
+  }, [waiting]);
   if (!tools.length) return null;
   const settled = tools.filter((tool) => tool.state !== "running" && tool.state !== "need_approval").length;
   return (
@@ -912,6 +963,13 @@ export function UsagePane({ usage }: { usage?: UsageSummary | null }) {
     : 0;
   const realCells = cells.filter((cell) => cell.value >= 0);
   const sum = realCells.reduce((accumulator, cell) => accumulator + Math.max(0, cell.value), 0);
+  // 「每周」视图每个日格填的都是整周总量，按格相加会重复七次，所以这里按周去重再合计。
+  const weekTotals = new Map<string, number>();
+  for (const day of usage.days) {
+    const key = weekKey(day.date);
+    weekTotals.set(key, (weekTotals.get(key) ?? 0) + day.total);
+  }
+  const weekSum = [...weekTotals.values()].reduce((accumulator, value) => accumulator + value, 0);
   return (
     <div className="usage-pane">
       <div className="usage-cards">
@@ -923,6 +981,24 @@ export function UsagePane({ usage }: { usage?: UsageSummary | null }) {
         <UsageCard label="连续活跃" value={`${usage.currentStreak} 天`} hint={`最长 ${usage.longestStreak} 天`} />
         <UsageCard label="活跃天数" value={String(usage.activeDays)} hint={`平均 ${formatTokens(usage.avgPerActiveDay)}/天`} />
         <UsageCard label="子智能体" value={`${usage.agents} 个`} hint={`约 ${formatTokens(usage.agentTokens)} token`} />
+        {usage.channels && (
+          <>
+            <UsageCard
+              label="桌面入口"
+              value={formatTokens(usage.channels.local.tokens)}
+              hint={`${usage.channels.local.sessions} 个会话${usage.channels.local.turns ? ` · ${usage.channels.local.turns} 轮` : ""}`}
+            />
+            <UsageCard
+              label="QQ 通道"
+              value={formatTokens(usage.channels.qq.tokens)}
+              hint={
+                usage.channels.qq.sessions
+                  ? `${usage.channels.qq.sessions} 个会话${usage.channels.qq.turns ? ` · ${usage.channels.qq.turns} 轮` : ""}`
+                  : "还没从 QQ 跑过回合"
+              }
+            />
+          </>
+        )}
       </div>
       <div className="heat-head">
         <div>
@@ -965,7 +1041,7 @@ export function UsagePane({ usage }: { usage?: UsageSummary | null }) {
           <i data-level="4" />
           <span>多</span>
           <em>
-            {mode === "week" ? `合计 ${formatTokens(sum)}` : mode === "cumulative" ? `合计 ${formatTokens(total)}` : `当前范围 ${formatTokens(sum)}`}
+            {mode === "week" ? `合计 ${formatTokens(weekSum)}` : mode === "cumulative" ? `合计 ${formatTokens(total)}` : `当前范围 ${formatTokens(sum)}`}
           </em>
         </div>
       </div>
@@ -996,6 +1072,37 @@ function UsageCard({ label, value, hint }: { label: string; value: string; hint:
   );
 }
 
+// 64 点阵：8×8 的小方块，思考时按对角线错峰亮起，颜色跟着相位转，像彩色马赛克在加载。
+export function Mosaic({
+  size = 8,
+  cell = 2,
+  running = true,
+  label,
+}: {
+  size?: number;
+  cell?: number;
+  running?: boolean;
+  label?: string;
+}) {
+  return (
+    <span
+      className="mosaic"
+      data-running={running ? "true" : "false"}
+      style={{ gridTemplateColumns: `repeat(${size}, ${cell}px)`, gridAutoRows: `${cell}px` }}
+      role="img"
+      aria-label={label ?? (running ? "正在思考" : "思考")}
+    >
+      {Array.from({ length: size * size }, (_, index) => (
+        <i
+          key={index}
+          data-col={index % size}
+          style={{ animationDelay: `${((index % size) + Math.floor(index / size)) * 0.075}s` }}
+        />
+      ))}
+    </span>
+  );
+}
+
 export function Think({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   const clean = text.replace(/\s+/g, " ").trim();
@@ -1004,7 +1111,7 @@ export function Think({ text }: { text: string }) {
   return (
     <div className="think" data-open={open ? "true" : "false"}>
       <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <span className="think-ic" aria-hidden="true">✳</span>
+        <Mosaic size={4} cell={2} running={false} label="思考过程" />
         <span className="think-label">思考过程</span>
         <small>{size}</small>
         {!open && clean ? <em>{clean.slice(0, 90)}</em> : null}
@@ -1030,17 +1137,24 @@ export function QuestionCard({
     onAnswer(text);
   };
   return (
-    <div className="question-card">
+    <div className="question-card" role="group" aria-label="待确认的选择">
       <div className="question-head">
-        <span>需要你定一下</span>
-        <small>最多等 5 分钟</small>
+        <span className="question-kicker">
+          <i aria-hidden="true" />
+          需要你定一下
+        </span>
+        <small className="question-timer">最多等 5 分钟</small>
       </div>
       <p className="question-text">{question.question}</p>
       {question.options.length > 0 && (
         <div className="question-options">
-          {question.options.map((option) => (
-            <button key={option} type="button" onClick={() => onAnswer(option)}>
-              {option}
+          {question.options.map((option, index) => (
+            <button key={option} type="button" className="question-option" onClick={() => onAnswer(option)}>
+              <b aria-hidden="true">{String.fromCharCode(65 + index)}</b>
+              <span>{option}</span>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
           ))}
         </div>
@@ -1353,10 +1467,12 @@ export function IconsEditor({
 }
 
 const MODE_LABEL: Record<Mode, string> = { ask: "询问", approve: "批准", auto: "自动" };
+const DRIVE_LABEL: Record<Drive, string> = { once: "一次", task: "任务推进", create: "创造模式", plan: "只出方案" };
 const EFFORT_LABEL: Record<string, string> = { low: "低", medium: "中", high: "高" };
 
 function presetChips(preset: ModePreset) {
   const chips: string[] = [];
+  if (preset.drive && preset.drive !== "once") chips.push(DRIVE_LABEL[preset.drive]);
   if (preset.thinking === true) chips.push("思考开");
   if (preset.thinking === false) chips.push("思考关");
   if (preset.temperature != null) chips.push(`温度 ${preset.temperature}`);
@@ -1387,6 +1503,7 @@ export function ModePane({
       id: "",
       name: "",
       mode: "approve",
+      drive: "once",
       thinking: null,
       temperature: null,
       maxTokens: null,
@@ -1467,7 +1584,10 @@ export function ModePane({
           >
             <header>
               <strong>{preset.name}</strong>
-              <em>{MODE_LABEL[preset.mode]}</em>
+              <em>
+                {MODE_LABEL[preset.mode]}
+                {preset.drive && preset.drive !== "once" ? ` · ${DRIVE_LABEL[preset.drive]}` : ""}
+              </em>
             </header>
             {preset.note && <p>{preset.note}</p>}
             {presetChips(preset).length > 0 && (
@@ -1530,6 +1650,15 @@ export function ModePane({
                 <option value="ask">询问 · 只聊</option>
                 <option value="approve">批准 · 写之前先问</option>
                 <option value="auto">自动 · 直接动手</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>工作模式</span>
+              <select value={editing.drive ?? "once"} onChange={(event) => patchDraft({ drive: event.target.value as Drive })}>
+                <option value="once">一次 · 说完就停</option>
+                <option value="task">任务推进 · 没做完自己接着做</option>
+                <option value="create">创造模式 · 自己定目标自己迭代</option>
+                <option value="plan">只出方案 · 只读不改</option>
               </select>
             </label>
             <label className="field">

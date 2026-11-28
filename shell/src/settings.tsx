@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
-import { listModels, saveConfig, testModel } from "./api";
+import { listModels, napcatAction, napcatStatus, saveConfig, testModel, testQq } from "./api";
 import { ModePane, PluginsPane, SkillsManager, UsagePane } from "./panels";
 import { recentWorkspaces, shortPath } from "./workspace";
-import type { Config, Effort, ModePreset, ModelProfile, ProviderConfig, SettingsSection, UsageSummary } from "./types";
+import type { Config, Effort, ModePreset, ModelProfile, NapcatStatus, ProviderConfig, SettingsSection, UsageSummary } from "./types";
 
 const presets = [
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-flash", thinking: true },
@@ -20,6 +20,7 @@ const sections: { id: SettingsSection; title: string; hint: string; group: strin
   { id: "presets", title: "模式预设", hint: "询问/批准/自动 + 参数", group: "常用", glyph: "◈" },
   { id: "skills", title: "技能", hint: "模型能用的工具", group: "能力", glyph: "✦" },
   { id: "plugins", title: "插件", hint: "本地插件与工具", group: "能力", glyph: "⧉" },
+  { id: "qq", title: "QQ 通知", hint: "NapCat 推送与拍板", group: "能力", glyph: "＠" },
   { id: "usage", title: "用量", hint: "Token 统计与热力图", group: "数据", glyph: "▦" },
   { id: "workspace", title: "工作区", hint: "能看和改的文件夹", group: "数据", glyph: "▤" },
   { id: "about", title: "关于与状态", hint: "当前生效的参数", group: "关于", glyph: "ⓘ" },
@@ -49,7 +50,7 @@ function familyNote(family: ReturnType<typeof familyOf>, model: string) {
     return `思考开着时，带工具的请求必须把思考全文带回，否则接口会直接拒绝。窗口按 100 万估算。占比是本地字数，不是接口返回的 usage。${legacy}`;
   }
   if (family === "openai") {
-    return "GPT 不把思考过程回传到对话接口，所以不会出现「正在想」。推理占用的词仍然算进窗口。工具调用用仍支持对话补全的模型，例如 gpt-4.1。";
+    return "GPT 不把思考过程回传到对话接口，所以不会出现「正在想」。推理档位（思考深度）只对推理模型生效，例如 o 系列、gpt-5；gpt-4.1 这类普通对话模型选了也不会改变请求。";
   }
   if (family === "anthropic") {
     return "Claude 走另一套消息接口。思考是单独的一块，签名留在本机，下一轮工具调用要原样带回。4.6 及以后按 100 万估算，更早的按 20 万。";
@@ -102,6 +103,8 @@ export function Settings({
   const [editKey, setEditKey] = useState("");
   const [editModels, setEditModels] = useState<string[]>([]);
   const [thinking, setThinking] = useState(config.thinking);
+  const [engine, setEngine] = useState<"bili" | "local">(config.engine ?? "local");
+  const [fileOpen, setFileOpen] = useState<"builtin" | "system" | "ask">(config.fileOpen ?? "builtin");
   const [contextLimit, setContextLimit] = useState(config.contextCustom ? String(config.contextLimit) : "");
   const [temperature, setTemperature] = useState(config.temperature == null ? "" : String(config.temperature));
   const [maxTokens, setMaxTokens] = useState(config.maxTokens == null ? "" : String(config.maxTokens));
@@ -193,7 +196,6 @@ export function Settings({
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
   }, [section]);
-
   useEffect(() => {
     if (section === "usage") onRefreshUsage();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -206,6 +208,7 @@ export function Settings({
       temperature: temperature.trim() ? Number(temperature) : null,
       maxTokens: maxTokens.trim() ? Number(maxTokens) : null,
       effort: effort || null,
+      engine,
     };
   }
 
@@ -217,8 +220,22 @@ export function Settings({
       const next = await saveConfig(payload());
       onChange(next);
       setThinking(next.thinking);
+      setEngine(next.engine ?? "local");
       setContextLimit(next.contextCustom ? String(next.contextLimit) : "");
       setNote("已写到本机。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "保存失败");
+    }
+  }
+
+  async function chooseFileOpen(mode: "builtin" | "system" | "ask") {
+    setError("");
+    setNote("");
+    try {
+      const next = await saveConfig({ fileOpen: mode });
+      onChange(next);
+      setFileOpen(next.fileOpen ?? "builtin");
+      setNote("文件打开方式已保存。");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "保存失败");
     }
@@ -227,7 +244,6 @@ export function Settings({
   function providerHasKey(id: string) {
     return Boolean(config.providers?.[id]?.hasKey);
   }
-
   function openProvider(provider: ProviderConfig | null) {
     setError("");
     setNote("");
@@ -684,6 +700,28 @@ export function Settings({
                       onChange={(event) => setContextLimit(event.target.value.replace(/[^\d]/g, ""))}
                     />
                   </div>
+                  <div className="row">
+                    <div>
+                      <strong>上下文引擎</strong>
+                      <p>
+                        {engine === "bili"
+                          ? config.engineRunning
+                            ? `billion-context 运行中 · 端口 ${config.engineInfo?.port ?? "?"} · 压缩与检索由它处理`
+                            : config.engineAvailable
+                              ? "已选 billion-context，下次发消息时自动拉起。"
+                              : "没找到 billion-context，先装到本机或放进 vendor/billion-context。"
+                          : "默认的本地压缩块；想用 billion-context 的摘要与缓存就切到 bili。"}
+                      </p>
+                    </div>
+                    <div className="choices effort" role="group" aria-label="上下文引擎">
+                      <button type="button" aria-pressed={engine === "bili"} onClick={() => setEngine("bili")}>
+                        bili
+                      </button>
+                      <button type="button" aria-pressed={engine === "local"} onClick={() => setEngine("local")}>
+                        本地
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </section>
 
@@ -860,6 +898,17 @@ export function Settings({
             </section>
           )}
 
+          {section === "qq" && (
+            <section className="panel-section">
+              <h2>QQ 通知</h2>
+              <p>
+                接的是 NapCat（OneBot 11）。配好以后，需要你拍板的步骤会推到 QQ；回「1」允许、「2」拒绝，
+                直接发一句话也能让它开一个回合。NapCat 自己登录用的是小号，别把它的端口暴露到公网。
+              </p>
+              <QqPane config={config} onChange={onChange} />
+            </section>
+          )}
+
           {section === "usage" && (
             <section className="panel-section">
               <h2>用量</h2>
@@ -896,6 +945,39 @@ export function Settings({
                     </div>
                   </div>
                 )}
+                <div className="row">
+                  <div>
+                    <strong>文件打开方式</strong>
+                    <p className="file-open-hint">
+                      点对话里的文件卡片时：
+                      {fileOpen === "builtin"
+                        ? "直接进内置编辑器"
+                        : fileOpen === "system"
+                          ? "直接交给系统默认程序"
+                          : "每次弹一个小菜单让你选"}
+                      。卡片右侧的小箭头始终可以临时换一种打开方式。
+                    </p>
+                  </div>
+                  <div className="choices effort" role="group" aria-label="文件打开方式">
+                    <button
+                      type="button"
+                      aria-pressed={fileOpen === "builtin"}
+                      onClick={() => void chooseFileOpen("builtin")}
+                    >
+                      编辑器
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={fileOpen === "system"}
+                      onClick={() => void chooseFileOpen("system")}
+                    >
+                      系统程序
+                    </button>
+                    <button type="button" aria-pressed={fileOpen === "ask"} onClick={() => void chooseFileOpen("ask")}>
+                      每次询问
+                    </button>
+                  </div>
+                </div>
               </div>
             </section>
           )}
@@ -951,5 +1033,382 @@ export function Settings({
         </div>
       </div>
     </section>
+  );
+}
+
+// QQ（NapCat / OneBot 11）：地址、token、白名单三件事填对，就能在手机上收通知、回「1 / 2」拍板。
+function QqPane({ config, onChange }: { config: Config; onChange: (next: Config) => void }) {
+  const qq = config.qq;
+  const [enabled, setEnabled] = useState(qq?.enabled === true);
+  const [baseUrl, setBaseUrl] = useState(qq?.baseUrl ?? "http://127.0.0.1:3000");
+  const [token, setToken] = useState("");
+  const [secret, setSecret] = useState("");
+  const [allow, setAllow] = useState((qq?.allow ?? []).join(" "));
+  const [owners, setOwners] = useState(
+    (qq?.users ?? [])
+      .filter((user) => user.role === "owner")
+      .map((user) => user.id)
+      .join(" "),
+  );
+  const [notify, setNotify] = useState(qq?.notify !== false);
+  const [workspace, setWorkspace] = useState(qq?.workspace ?? "");
+  const [autoApprove, setAutoApprove] = useState(qq?.autoApprove !== false);
+  const [sandboxOn, setSandboxOn] = useState(qq?.sandbox?.enabled !== false);
+  const [napcat, setNapcat] = useState<NapcatStatus | null>(null);
+  const [nDir, setNDir] = useState(config.napcat?.dir ?? "");
+  const [nAccount, setNAccount] = useState(config.napcat?.account ?? "");
+  const [nBusy, setNBusy] = useState("");
+  const [nNote, setNNote] = useState("");
+
+  // NapCat 的状态靠端口 + 登录信息探测，进页面拉一次，之后每 15 秒刷一次。
+  useEffect(() => {
+    let alive = true;
+    const pull = () => {
+      void napcatStatus()
+        .then((next) => {
+          if (alive) setNapcat(next);
+        })
+        .catch(() => {});
+    };
+    pull();
+    const timer = window.setInterval(pull, 15_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    setNDir(config.napcat?.dir ?? "");
+    setNAccount(config.napcat?.account ?? "");
+  }, [config.napcat]);
+
+  async function runNapcat(action: "start" | "stop" | "restart" | "open") {
+    setNBusy(action);
+    setNNote("");
+    try {
+      const result = await napcatAction(action);
+      setNNote(result.note ?? (action === "open" ? "已经用默认浏览器打开 NapCat 的设置页。" : "好了。"));
+      if (action === "start" || action === "stop" || action === "restart") {
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        setNapcat(await napcatStatus());
+      }
+    } catch (caught) {
+      setNNote(caught instanceof Error ? caught.message : "这一步没成功");
+    } finally {
+      setNBusy("");
+    }
+  }
+
+  async function saveNapcat() {
+    setNBusy("save");
+    setNNote("");
+    try {
+      const next = await saveConfig({ napcat: { dir: nDir.trim(), account: nAccount.trim() } });
+      onChange(next);
+      setNNote("安装位置已记住。");
+    } catch (caught) {
+      setNNote(caught instanceof Error ? caught.message : "没有保存上");
+    } finally {
+      setNBusy("");
+    }
+  }
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setEnabled(qq?.enabled === true);
+    setBaseUrl(qq?.baseUrl ?? "http://127.0.0.1:3000");
+    setAllow((qq?.allow ?? []).join(" "));
+    setOwners(
+      (qq?.users ?? [])
+        .filter((user) => user.role === "owner")
+        .map((user) => user.id)
+        .join(" "),
+    );
+    setNotify(qq?.notify !== false);
+    setWorkspace(qq?.workspace ?? "");
+    setAutoApprove(qq?.autoApprove !== false);
+    setSandboxOn(qq?.sandbox?.enabled !== false);
+  }, [qq]);
+
+  const watch = allow.split(/[^0-9]+/).filter(Boolean);
+
+  async function persist(extra?: { enabled?: boolean }) {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const patch: {
+        enabled: boolean;
+        baseUrl: string;
+        allow: string[];
+        users: { id: string; role: "owner" | "member" }[];
+        notify: boolean;
+        workspace: string;
+        autoApprove: boolean;
+        sandbox: { enabled: boolean; timeoutMs: number; outputBytes: number };
+        token?: string;
+        secret?: string;
+      } = {
+        enabled: extra?.enabled ?? enabled,
+        baseUrl: baseUrl.trim(),
+        allow: watch,
+        users: owners
+          .split(/[^0-9]+/)
+          .filter(Boolean)
+          .map((id) => ({ id, role: "owner" as const })),
+        notify,
+        workspace: workspace.trim(),
+        autoApprove,
+        sandbox: { ...(qq?.sandbox ?? { enabled: true, timeoutMs: 120000, outputBytes: 4194304 }), enabled: sandboxOn },
+      };
+      // 只在输入框里真写了才提交，避免保存别的字段时把密钥清空。
+      if (token.trim()) patch.token = token.trim();
+      if (secret.trim()) patch.secret = secret.trim();
+      const next = await saveConfig({ qq: patch });
+      onChange(next);
+      setToken("");
+      setSecret("");
+      setNote("已保存在本机。");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "没有保存上");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendTest() {
+    setBusy(true);
+    setError("");
+    setNote("");
+    try {
+      const result = await testQq(watch[0]);
+      setNote(`已经发到 ${result.userId}，去 QQ 里看看收到没有。`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "测试没有通过");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="panel form">
+      <div className="row">
+        <div>
+          <strong>NapCat 服务</strong>
+          <p>
+            {!napcat
+              ? "正在探测…"
+              : !napcat.installed
+                ? "没找到 NapCat：把下面的安装目录填一下（一般是 D:\\NapCat）。"
+                : napcat.running
+                  ? `运行中 · ${napcat.nickname || "已连接"}${napcat.userId ? `（${napcat.userId}）` : ""} · OneBot ${napcat.httpPort} ${napcat.httpOpen ? "已开" : "没开"}`
+                  : "没在运行：点「启动」会弹 UAC，点「是」之后自动注入并快速登录。"}
+          </p>
+        </div>
+        <div className="choices">
+          <button type="button" disabled={Boolean(nBusy)} onClick={() => void runNapcat("start")}>
+            {nBusy === "start" ? "启动中" : "启动"}
+          </button>
+          <button className="ghost" type="button" disabled={Boolean(nBusy)} onClick={() => void runNapcat("restart")}>
+            {nBusy === "restart" ? "重启中" : "重启"}
+          </button>
+          <button className="ghost" type="button" disabled={Boolean(nBusy)} onClick={() => void runNapcat("stop")}>
+            {nBusy === "stop" ? "停止中" : "停止"}
+          </button>
+          <button className="ghost" type="button" disabled={Boolean(nBusy)} onClick={() => void runNapcat("open")}>
+            设置页
+          </button>
+        </div>
+      </div>
+
+      <label className="field">
+        NapCat 安装目录
+        <input
+          value={nDir}
+          placeholder={napcat?.dir || "D:\\NapCat"}
+          onChange={(event) => setNDir(event.target.value)}
+          spellCheck={false}
+        />
+        <small>留空就自动探测常见位置；目录里要有 Shell\launcher.bat 和 NapCatWinBootMain.exe。</small>
+      </label>
+
+      <label className="field">
+        快速登录的号
+        <input
+          value={nAccount}
+          placeholder="12345678"
+          onChange={(event) => setNAccount(event.target.value)}
+          spellCheck={false}
+        />
+        <small>NapCat 记住登录态之后不用扫码；「启动 / 重启」会带着这个号去登。</small>
+      </label>
+
+      <div className="row">
+        <div>
+          <strong>记住这两个</strong>
+          <p>起停都按这里的路径和账号来，换号或换目录改完保存就行。</p>
+        </div>
+        <div className="choices">
+          <button type="button" disabled={Boolean(nBusy)} onClick={() => void saveNapcat()}>
+            {nBusy === "save" ? "保存中" : "保存"}
+          </button>
+        </div>
+      </div>
+
+      {nNote && <p className="note">{nNote}</p>}
+
+      <div className="row">
+        <div>
+          <strong>打开 QQ 桥</strong>
+          <p>关着的时候完全不连 NapCat，主流程不受影响。</p>
+        </div>
+        <div className="choices" role="group" aria-label="QQ 桥开关">
+          <button
+            type="button"
+            aria-pressed={enabled}
+            disabled={busy}
+            onClick={() => {
+              setEnabled(true);
+              void persist({ enabled: true });
+            }}
+          >
+            打开
+          </button>
+          <button
+            type="button"
+            aria-pressed={!enabled}
+            disabled={busy}
+            onClick={() => {
+              setEnabled(false);
+              void persist({ enabled: false });
+            }}
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+
+      <label className="field">
+        NapCat 地址
+        <input value={baseUrl} placeholder="http://127.0.0.1:3000" onChange={(event) => setBaseUrl(event.target.value)} spellCheck={false} />
+        <small>NapCat 里新建的「HTTP 服务端」地址。默认端口 3000，只在本机监听就够了。</small>
+      </label>
+
+      <label className="field">
+        HTTP token
+        <input
+          value={token}
+          type="password"
+          placeholder={qq?.hasToken ? "已填写，留空不改" : "NapCat 里设置的 token，没设就留空"}
+          onChange={(event) => setToken(event.target.value)}
+          spellCheck={false}
+        />
+        <small>NapCat 里建「HTTP 服务端」时设置的 token。没设就留空；填错了发送会失败，保存后点下面的测试就能验。</small>
+      </label>
+
+      <label className="field">
+        反向上报校验串
+        <input
+          value={secret}
+          type="password"
+          placeholder={qq?.hasSecret ? "已填写，留空不改" : "可选：NapCat 的 HTTP 客户端里填的 token"}
+          onChange={(event) => setSecret(event.target.value)}
+          spellCheck={false}
+        />
+        <small>
+          想让 QQ 里发话也能开回合，就把 NapCat 的「HTTP 客户端」上报地址填成
+          <span className="mono-line"> http://127.0.0.1:3871/qq/event </span>（RUN-LITE 默认端口 3871），这里的值要和那边一致。
+        </small>
+      </label>
+
+      <label className="field">
+        允许的 QQ 号
+        <input value={allow} placeholder="12345678 87654321" onChange={(event) => setAllow(event.target.value)} spellCheck={false} />
+        <small>用空格或逗号分开。不在这个名单里的号发什么都不处理，忘了填就等于谁都进不来。</small>
+      </label>
+
+      <label className="field">
+        管理员号（owner）
+        <input value={owners} placeholder="12345678" onChange={(event) => setOwners(event.target.value)} spellCheck={false} />
+        <small>这些号免审批、直接用主工作区，还能在 QQ 里发 /help 查看管理员命令（换模型、换驱动、切引擎、改白名单、调别人的角色）。</small>
+      </label>
+
+      <label className="field">
+        QQ 通道的工作区
+        <input
+          value={workspace}
+          placeholder="例如 D:\\RUN-LITE-QQ"
+          onChange={(event) => setWorkspace(event.target.value)}
+          spellCheck={false}
+        />
+        <small>每个普通 QQ 号在这里各占一个子文件夹（例如 D:\RUN-LITE-QQ\12345678）；管理员号例外，直接用主工作区。留空就跟当前工作区一样；保存时目录会自动建出来。</small>
+      </label>
+
+      <div className="row">
+        <div>
+          <strong>完全允许</strong>
+          <p>开着的时候，QQ 那边发起写文件、跑命令不再等确认——手机上弹不出审批卡，等就是卡死。想逐条点头就关掉它，改走 QQ 里回「1 / 2」。</p>
+        </div>
+        <div className="choices" role="group" aria-label="QQ 通道审批">
+          <button type="button" aria-pressed={autoApprove} disabled={busy} onClick={() => setAutoApprove(true)}>
+            完全允许
+          </button>
+          <button type="button" aria-pressed={!autoApprove} disabled={busy} onClick={() => setAutoApprove(false)}>
+            逐条问
+          </button>
+        </div>
+      </div>
+
+      <div className="row">
+        <div>
+          <strong>QQ 通道沙箱</strong>
+          <p>只作用在 QQ 这条通道上：危险命令直接拦掉，子进程拿不到 API key，超时与输出上限也按这里的档位走。</p>
+        </div>
+        <div className="choices" role="group" aria-label="QQ 通道沙箱">
+          <button type="button" aria-pressed={sandboxOn} disabled={busy} onClick={() => setSandboxOn(true)}>
+            开着
+          </button>
+          <button type="button" aria-pressed={!sandboxOn} disabled={busy} onClick={() => setSandboxOn(false)}>
+            关掉
+          </button>
+        </div>
+      </div>
+
+      <div className="row">
+        <div>
+          <strong>回合结束回推</strong>
+          <p>开着的时候，从 QQ 发起的回合做完，会把回复原样发回那个号。</p>
+        </div>
+        <div className="choices" role="group" aria-label="回推开关">
+          <button type="button" aria-pressed={notify} disabled={busy} onClick={() => setNotify(true)}>
+            回推
+          </button>
+          <button type="button" aria-pressed={!notify} disabled={busy} onClick={() => setNotify(false)}>
+            只拍板不回复
+          </button>
+        </div>
+      </div>
+
+      <div className="row">
+        <div>
+          <strong>保存</strong>
+          <p>保存后立刻生效，不用重启。改完可以顺手发一条测试消息。</p>
+        </div>
+        <div className="choices">
+          <button type="button" disabled={busy} onClick={() => void persist()}>
+            {busy ? "处理中" : "保存"}
+          </button>
+          <button className="ghost" type="button" disabled={busy || !watch.length} onClick={() => void sendTest()}>
+            发一条测试
+          </button>
+        </div>
+      </div>
+
+      {note && <p className="note">{note}</p>}
+      {error && <p className="banner">{error}</p>}
+    </div>
   );
 }

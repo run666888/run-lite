@@ -2,8 +2,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { checkCommand, normalizeSandbox, sandboxEnv } from "./sandbox.mjs";
 
 const skipDirs = new Set(["node_modules", ".git", "dist", ".vite"]);
+// 命令输出和搜索结果都直接进上下文：不设上限的话，一条 `while ($true) { echo 1 }`
+// 能在 120 秒里攒出几百 MB，先撑爆内存再撑爆窗口。
+const OUTPUT_LIMIT = 4 * 1024 * 1024;
+const HITS_LIMIT = 200;
 
 // 新增能力时在这个数组里加一项。对话循环只认 id、risk、parameters、preview 和 run。
 export const tools = [
@@ -44,7 +49,7 @@ export const tools = [
   {
     id: "read_file",
     name: "读取文件",
-    description: "完整读取工作区内的文本文件，不截断。不要用它读目录。",
+    description: "读取工作区内的文本文件。默认只返回前 2000 行，长文件用 offset/limit 接着读。不要用它读目录。",
     risk: "read",
     parameters: {
       type: "object",
@@ -68,13 +73,19 @@ export const tools = [
       const buffer = fs.readFileSync(located.full);
       if (buffer.subarray(0, 8000).includes(0)) throw new Error("这不是文本文件。");
       const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
-      const lines = text ? text.split(/\r?\n/).length : 0;
-      const excerpt = text;
-      const spoken = text;
+      const all = text ? text.split(/\r?\n/) : [];
+      const lines = all.length;
+      const offset = Math.max(0, Math.trunc(Number(args.offset) || 0));
+      const limit = Math.min(4000, Math.max(1, Math.trunc(Number(args.limit) || 2000)));
+      const slice = all.slice(offset, offset + limit);
+      const shown = slice.join("\n");
+      const rest = Math.max(0, all.length - offset - slice.length);
+      const excerpt = shown;
+      const spoken = shown;
       return {
-        summary: `${lines} 行 · ${located.rel}`,
-        context: `工具「读取文件」的结果：${located.rel}，${lines} 行。\n${excerpt}`,
-        speech: `${located.rel} 共 ${lines} 行。\n\n${spoken || "文件是空的。"}`,
+        summary: `${lines} 行${rest ? `（本次 ${offset + 1}-${offset + slice.length}）` : ""} · ${located.rel}`,
+        context: `工具「读取文件」的结果：${located.rel}，共 ${lines} 行。${rest ? `已显示第 ${offset + 1}-${offset + slice.length} 行，还有 ${rest} 行没显示，继续读请传 offset=${offset + slice.length}。` : ""}\n${excerpt}`,
+        speech: `${located.rel} 共 ${lines} 行${rest ? `，这次显示前 ${slice.length} 行` : ""}。\n\n${spoken || "文件是空的。"}`,
       };
     },
   },
@@ -122,11 +133,11 @@ export const tools = [
           hits.push(`${rel}:${index + 1}: ${line}`);
         }
       }
-      const shown = hits.join("\n");
+      const shown = hits.slice(0, HITS_LIMIT).join("\n");
       return {
         summary: `${hits.length} 处 · ${query}`,
         context: hits.length
-          ? `工具「搜索文本」的结果：${query} 找到 ${hits.length} 处。\n${hits.join("\n")}`
+          ? `工具「搜索文本」的结果：${query} 找到 ${hits.length} 处。${hits.length > HITS_LIMIT ? `只列前 ${HITS_LIMIT} 处。` : ""}\n${shown}`
           : `工具「搜索文本」的结果：工作区里没有找到「${query}」。`,
         speech: hits.length ? `找到 ${hits.length} 处「${query}」。\n\n${shown}` : `工作区里没有找到「${query}」。`,
       };
@@ -242,8 +253,11 @@ export const tools = [
       const command = String(args.command ?? "").trim();
       if (!command) throw new Error("没有要运行的命令。");
       const cwd = resolveInside(config.workspace, "").full;
+      const sandbox = normalizeSandbox(config.sandbox);
+      const verdict = checkCommand(command, sandbox);
+      if (!verdict.ok) throw new Error(`沙箱拦住了这条命令：${verdict.reason}`);
       assertCommandInside(command, cwd);
-      const result = await runPowerShell(command, cwd, signal);
+      const result = await runPowerShell(command, cwd, signal, sandbox);
       const output = result.out || "没有输出。";
       const lines = output.trim() ? output.trim().split(/\r?\n/).length : 0;
       return {
@@ -399,16 +413,55 @@ function countExact(text, needle) {
   return count;
 }
 
-function assertCommandInside(command, root) {
-  if (/\\\\/.test(command)) throw new Error("不能访问工作区外的网络路径。");
-  const found = command.match(/[A-Za-z]:[\\/][^\s"'`|;,]*/g) ?? [];
-  for (const raw of found) {
-    const full = path.resolve(raw);
-    if (!within(root, full)) throw new Error("命令里有工作区外面的路径。");
-  }
+// 引号里的内容单独看：'\\release\\' 是正则，不是 UNC 路径。
+const QUOTED = /'(?:[^']|'')*'|"(?:[^"`]|`[\s\S])*"/g;
+
+function blankQuoted(command) {
+  return command.replace(QUOTED, (match) => " ".repeat(match.length));
 }
 
-function runPowerShell(command, cwd, signal) {
+export function assertCommandInside(command, root) {
+  const text = String(command ?? "");
+  const bare = blankQuoted(text);
+
+  // 1) UNC：引号外只在片段开头才算，免得把正则里的两个反斜杠当成网络路径。
+  if (/(^|[\s(=,;|&{[])\\\\[^\s"'`]/i.test(bare)) throw new Error("不能访问工作区外的网络路径。");
+  // 2) 引号里整段就是 UNC 的，也要拦。
+  for (const quoted of text.match(QUOTED) ?? []) {
+    if (/^['"]\\\\[^\\'"\s]+\\[^\\'"]/.test(quoted)) throw new Error("不能访问工作区外的网络路径。");
+  }
+
+  // 3) 盘符绝对路径：引号内外都算。
+  const absolute = text.match(/[A-Za-z]:[\\/][^\s"'`|;,]*/g) ?? [];
+  if (/(^|[\s(=,;|&{'"])file:\/\//i.test(text)) throw new Error("命令里不能出现 file:// 路径。");
+  for (const raw of absolute) {
+    // 盘符正则会把 http://host 里的 "p:/" 当成 P 盘，URL 片段直接跳过。
+    if (/^[a-z]:\/\//i.test(raw)) continue;
+    if (!within(root, path.resolve(raw))) throw new Error("命令里有工作区外面的路径。");
+  }
+
+  // 4) 用别的方式绕出工作区的入口：主目录、环境变量、改位置。
+  if (/(^|[\s(=,;|&{])~($|[\s'"\\/])/.test(bare)) throw new Error("不能访问工作区外的路径：~ 指向用户主目录。");
+  if (/\$(env:)?(userprofile|home|homedrive|homepath)\b/i.test(bare)) throw new Error("不能访问工作区外的路径：环境变量指向用户目录。");
+  if (/%(userprofile|homedrive|homepath)%/i.test(bare)) throw new Error("不能访问工作区外的路径：环境变量指向用户目录。");
+  if (/(^|[;&|]\s*)(push-location|popd|new-psdrive|set-psdrive|sl)\s/i.test(bare)) {
+    throw new Error("不支持 Push-Location / New-PSDrive 这类换位置的写法，请直接写工作区内的相对路径。");
+  }
+
+  // 5) 相对路径：只有 .. 真成了一段才判，避开正则里的 \.. 和 file..txt。
+  // PowerShell 的范围运算符（0..10、[0..5]、$a..$b）不是路径，先抹掉再扫。
+  const pathText = bare.replace(/(\$[\w.\[\]]+|\d+|\)|\])\.\.(\$|\(|\[|\d+)/g, "$1 __arca_range__ $2");
+  for (const chunk of [pathText]) {
+    for (const token of chunk.match(/[^\s"'`|;,()]+/g) ?? []) {
+      const clean = token.replace(/^['"]|['"]$/g, "");
+      if (!clean.split(/[\\/]+/).includes("..")) continue;
+      if (!within(root, path.resolve(root, clean))) throw new Error(`命令里的相对路径跳出了工作区：${clean}`);
+    }
+  }
+}
+function runPowerShell(command, cwd, signal, sandbox = normalizeSandbox(null)) {
+  const timeoutMs = sandbox.timeoutMs;
+  const outputBytes = sandbox.outputBytes;
   const root = cwd.replace(/'/g, "''");
   const script = `
 $ProgressPreference = 'SilentlyContinue'
@@ -451,15 +504,24 @@ ${command}
     const child = spawn("powershell.exe", args, {
       cwd,
       windowsHide: true,
+      // 只把系统级环境变量交给命令：API key、ARCA_ 配置不会跟着子进程跑出去。
+      env: sandboxEnv(),
     });
     const chunks = [];
+    let bytes = 0;
+    let dropped = false;
     const take = (chunk) => {
+      if (bytes >= outputBytes) {
+        dropped = true;
+        return;
+      }
+      bytes += chunk.length;
       chunks.push(chunk);
     };
     child.stdout.on("data", take);
     child.stderr.on("data", take);
     let settled = false;
-    const timer = setTimeout(() => child.kill(), 120_000);
+    const timer = setTimeout(() => child.kill(), timeoutMs);
     const onAbort = () => child.kill();
     if (signal?.aborted) child.kill();
     else signal?.addEventListener("abort", onAbort);
@@ -483,11 +545,11 @@ ${command}
           return;
         }
         if (code === null) {
-          reject(new Error("命令超过 120 秒，已停止。"));
+          reject(new Error(`命令超过 ${Math.round(timeoutMs / 1000)} 秒，已停止。`));
           return;
         }
         const text = stripNoise(decodeOutput(Buffer.concat(chunks)).replace(/\u0000/g, ""));
-        resolve({ code, out: text });
+        resolve({ code, out: dropped ? `${text}\n…（输出超过 ${Math.round(outputBytes / 1024 / 1024)} MB，后面省略了）` : text });
       });
     });
   });

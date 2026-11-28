@@ -9,6 +9,7 @@
   "dependencies": {
     "docx-preview": "^0.4.1",
     "dompurify": "^3.5.0",
+    "katex": "^0.19.1",
     "marked": "^18.3.0",
     "monaco-editor": "^0.52.2",
     "react": "^19.1.0",

@@ -8,11 +8,16 @@ shell/dist/
 release/
 dist/
 
+# 内置引擎：vendor 里的 dist 要随仓库一起走
+!vendor/
+!vendor/billion-context/dist/
+
 # 运行时数据（含 API Key、会话、用量、Electron 缓存）
 data/
 
 # 调试 / 临时文件
 .shots/
+*.bak
 *.log
 *.tmp
 __pycache__/

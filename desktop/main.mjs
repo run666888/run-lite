@@ -54,6 +54,9 @@ let runtime = null;
 let win = null;
 let tray = null;
 let quitting = false;
+let stopping = false;
+let runtimeRestarts = 0;
+let runtimePort = 0;
 
 function showWindow() {
   if (!win) return;
@@ -90,6 +93,21 @@ function createTray(icon) {
   }
 }
 
+const RUNTIME_LOG = path.join(PORTABLE_DATA, "logs", "runtime.log");
+
+// 打包版没有控制台，运行时的 stdout/stderr 之前直接写进 process.stdout，
+// 等于丢掉——用户报「闪退」时手上一条线索都没有。这里落盘，超 2MB 轮转一份。
+function runtimeLog(chunk) {
+  try {
+    if (fs.existsSync(RUNTIME_LOG) && fs.statSync(RUNTIME_LOG).size > 2 * 1024 * 1024) {
+      fs.renameSync(RUNTIME_LOG, `${RUNTIME_LOG}.1`);
+    }
+    fs.appendFileSync(RUNTIME_LOG, `${new Date().toISOString()} ${String(chunk).trimEnd()}\n`);
+  } catch {
+    // 日志写不进去也不影响运行
+  }
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -113,7 +131,9 @@ function portFree(port) {
 }
 
 async function stablePort() {
-  const preferred = Number(process.env.ARCA_PORT) || 38711;
+  // 和 runtime/server.mjs 的默认端口保持一致：手动 `node runtime/server.mjs` 起的那份占着 3871 时，
+  // 桌面端要能在它附近探测到「已占用」，而不是从 38711 另起一份互不相认。
+  const preferred = Number(process.env.ARCA_PORT) || 3871;
   for (let port = preferred; port < preferred + 10; port += 1) {
     if (await portFree(port)) return port;
   }
@@ -136,6 +156,7 @@ async function reachable(url, tries = 150) {
 // 用 Electron 自带的 Node 跑运行时，机器上不需要另外装 node。
 async function startRuntime() {
   const port = await stablePort();
+  runtimePort = port;
   note(`启动运行时，端口 ${port}`);
   runtime = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
@@ -149,13 +170,45 @@ async function startRuntime() {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  runtime.stdout.on("data", (chunk) => process.stdout.write(`[runtime] ${chunk}`));
-  runtime.stderr.on("data", (chunk) => process.stderr.write(`[runtime] ${chunk}`));
-  runtime.on("exit", (code) => {
-    runtime = null;
-    if (!quitting) {
-      console.error(`[runtime] 已退出（${code}）`);
+  const child = runtime;
+  child.stdout.on("data", (chunk) => {
+    process.stdout.write(`[runtime] ${chunk}`);
+    runtimeLog(chunk);
+  });
+  child.stderr.on("data", (chunk) => {
+    process.stderr.write(`[runtime] ${chunk}`);
+    runtimeLog(chunk);
+  });
+  child.on("exit", (code, signal) => {
+    if (runtime === child) runtime = null;
+    runtimeLog(`运行时退出 code=${code} signal=${signal ?? ""}`);
+    if (quitting) return;
+    if (stopping) {
+      stopping = false;
+      return;
     }
+    // 运行时没了，界面只剩一个连不上的壳。自动拉起来，别让用户对着灰屏重启程序。
+    if (runtimeRestarts >= 3) {
+      runtimeLog("连续重启 3 次仍失败，停止自动重启");
+      win?.webContents.send("win:notice", {
+        kind: "error",
+        message: "运行时反复退出，已停止自动重启。日志在 data/logs/runtime.log。",
+      });
+      return;
+    }
+    runtimeRestarts += 1;
+    win?.webContents.send("win:notice", { kind: "reload", message: `运行时中断（${code}），正在自动重启。` });
+    void (async () => {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      try {
+        const base = await startRuntime();
+        win?.loadURL(base);
+        runtimeRestarts = 0;
+        runtimeLog("运行时已重启");
+      } catch (error) {
+        runtimeLog(`自动重启失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
   });
   const base = `http://127.0.0.1:${port}/`;
   if (!(await reachable(base))) throw new Error("运行时没有起来");
@@ -195,6 +248,7 @@ function applyHotReload(kind) {
       return;
     }
     if (kind === "runtime") {
+      await requestShutdown();
       stopRuntime();
       await new Promise((resolve) => setTimeout(resolve, 400));
       try {
@@ -302,9 +356,41 @@ function createWindow(url) {
   win.loadURL(url);
 
   // 外链交给系统浏览器，窗口本身只装界面。
+  const openOutside = (target) => {
+    try {
+      const parsed = new URL(String(target));
+      if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+        void shell.openExternal(parsed.toString());
+        return;
+      }
+      note(`拒绝打开非 http(s) 链接：${String(target).slice(0, 160)}`);
+    } catch {
+      note(`拒绝打开无法解析的链接：${String(target).slice(0, 160)}`);
+    }
+  };
   win.webContents.setWindowOpenHandler(({ url: target }) => {
-    void shell.openExternal(target);
+    openOutside(target);
     return { action: "deny" };
+  });
+
+  // 主窗口只允许停在运行时自己的 origin：对话里的 Markdown 链接是普通 <a href>，
+  // 没有 target="_blank"，不拦就会把整个界面导航成网页（frameless、无地址栏，回不来）。
+  const home = new URL(url);
+  win.webContents.on("will-navigate", (event, target) => {
+    let next = null;
+    try {
+      next = new URL(target);
+    } catch {
+      next = null;
+    }
+    if (next && next.origin === home.origin) return;
+    event.preventDefault();
+    note(`拦截主窗口导航：${String(target).slice(0, 160)}`);
+    openOutside(target);
+  });
+  win.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+    note("拦截 <webview> 挂载");
   });
 
   win.webContents.on("before-input-event", (event, input) => {
@@ -321,10 +407,21 @@ function createWindow(url) {
   });
 }
 
+async function requestShutdown() {
+  const port = runtimePort;
+  if (!port) return;
+  try {
+    await fetch(`http://127.0.0.1:${port}/shutdown`, { method: "POST", headers: { "x-arca-shutdown": "1" } });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  } catch {
+    // 运行时不在了就直接杀
+  }
+}
 function stopRuntime() {
   if (!runtime) return;
   const child = runtime;
   runtime = null;
+  stopping = true;
   if (process.platform === "win32") {
     spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
   } else {

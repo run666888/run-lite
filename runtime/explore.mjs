@@ -90,17 +90,17 @@ export const exploreTools = [
       const pattern = String(args.pattern ?? "").trim();
       if (!pattern) throw new Error("请给出一个路径模式。");
       const base = String(args.path ?? "").trim();
-      const start = base
-        ? path.resolve(config.workspace, base)
-        : path.resolve(config.workspace);
-      if (!start.toLowerCase().startsWith(path.resolve(config.workspace).toLowerCase())) {
+      const root = path.resolve(config.workspace);
+      const start = base ? path.resolve(root, base) : root;
+      const lowered = (value) => value.toLowerCase();
+      // 用「根 + 分隔符」比较，避免 D:\curfirst-evil 这种同前缀目录被误判成工作区内。
+      if (lowered(start) !== lowered(root) && !lowered(start).startsWith(lowered(root) + path.sep)) {
         throw new Error("只能在工作区里找。");
       }
       if (!fs.existsSync(start) || !fs.statSync(start).isDirectory()) throw new Error("这个开始目录不在。");
       const regex = globToRegExp(pattern);
       const files = [];
       walk(start, files);
-      const root = path.resolve(config.workspace);
       const matches = files
         .map((full) => relative(root, full))
         .filter((rel) => regex.test(rel))

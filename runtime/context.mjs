@@ -156,7 +156,7 @@ export function projectMessages(session, system, options = {}) {
   const out = [];
   const seen = new Set();
   for (const message of ordered) {
-    if (message.id === options.skipId) continue;
+    if (options.skipId && message.id === options.skipId) continue;
     const block = activeBlockAt(session, message.seq);
     if (block) {
       if (!seen.has(block.id)) {
@@ -178,7 +178,7 @@ export function projectMessages(session, system, options = {}) {
     if (message.replay) item.replay = message.replay;
     out.push(item);
   }
-  const view = buildView(session, options.limit);
+  const view = buildView(session, options.limit, options.overhead);
   let systemContent = `${system}\n\n${GUIDANCE}`;
   if (options.nudge && view.pressure >= NUDGE_AT && view.pressure < 1) {
     systemContent += `\n\n${nudgeText(view)}`;
@@ -310,10 +310,11 @@ export function searchContext(session, query) {
   return { summary: hits.length ? `${hits.length} 处` : "没有", context: speech, speech };
 }
 
-export function buildView(session, limit = CONTEXT_LIMIT) {
+export function buildView(session, limit = CONTEXT_LIMIT, overhead = 0) {
   ensureSurface(session);
   const cap = Number(limit);
   const windowLimit = Number.isFinite(cap) && cap >= 8000 ? cap : CONTEXT_LIMIT;
+  const fixed = Number(overhead) > 0 ? Math.round(Number(overhead)) : 0;
   const latest = latestUser(session);
   const items = [];
   let textTokens = 0;
@@ -358,10 +359,11 @@ export function buildView(session, limit = CONTEXT_LIMIT) {
       compressible: Boolean(latest && message.seq !== latest.seq && message.content),
     });
   }
-  const visibleTokens = textTokens + toolTokens + summaryTokens + estimateTokens(GUIDANCE);
+  const visibleTokens = textTokens + toolTokens + summaryTokens + estimateTokens(GUIDANCE) + fixed;
   return {
     limit: windowLimit,
     visibleTokens,
+    overheadTokens: fixed,
     shadowedTokens,
     textTokens,
     toolTokens,
@@ -391,6 +393,61 @@ export function buildView(session, limit = CONTEXT_LIMIT) {
       })),
     items,
   };
+}
+
+// 自动压缩：上下文快到窗口时，先把最老的一段用提取式摘要盖住，避免直接撞满。
+// 摘要只留角色、开头和工具名，原文仍在会话里，可以 restore 或 decompress 找回。
+export const AUTO_COMPACT_AT = 0.92;
+
+export function autoCompact(session, options = {}) {
+  ensureSurface(session);
+  const limit = Number(options.limit) || CONTEXT_LIMIT;
+  const overhead = Number(options.overhead) || 0;
+  const view = buildView(session, limit, overhead);
+  if (view.pressure < AUTO_COMPACT_AT) return null;
+  const latest = latestUser(session);
+  const keepRecent = Math.max(2, Number(options.keepRecent) || 4);
+  const candidates = [...session.messages]
+    .sort((a, b) => a.seq - b.seq)
+    .filter((m) => !m.shadowed && m.content && (!latest || m.seq !== latest.seq) && !activeBlockAt(session, m.seq));
+  if (candidates.length <= keepRecent) return null;
+  const take = candidates.slice(0, candidates.length - keepRecent);
+  if (!take.length) return null;
+  const start = take[0].seq;
+  const end = take[take.length - 1].seq;
+  const lines = take.map((message) => {
+    const role = message.role === "user" ? "用户" : message.role === "assistant" ? "助手" : String(message.role || "消息");
+    const body = oneLine(message.content, 180);
+    const tools = (message.tools ?? [])
+      .map((tool) => `${tool.name ?? "工具"}：${oneLine(tool.summary, 60)}`)
+      .join("；");
+    return `#${message.seq} ${role}：${body}${tools ? `（${tools}）` : ""}`;
+  });
+  const summary = `自动压缩：没有时间逐条写摘要，先把这一段收起。原文在序号 ${start}-${end}，需要细节时用 decompress 或 restore。\n${lines.join("\n")}`.slice(0, 4000);
+  const id = `b${session.blocks.filter((block) => block.id?.startsWith("b")).length + 1}`;
+  let shadowedTokens = 0;
+  for (const message of take) {
+    shadowedTokens += messageTokens(message);
+    message.shadowed = true;
+    message.blockId = id;
+  }
+  session.blocks.push({
+    id,
+    startSeq: start,
+    endSeq: end,
+    tier: 1,
+    summary,
+    verified: [],
+    active: true,
+    shadowedTokens,
+    auto: true,
+  });
+  return { id, start, end, shadowedTokens };
+}
+
+function oneLine(text, cap) {
+  const source = String(text ?? "").replace(/\s+/g, " ").trim();
+  return source.length > cap ? `${source.slice(0, cap)}…` : source;
 }
 
 function renderStatus(view) {
@@ -454,7 +511,7 @@ export function exportHandoff(session, options = {}) {
   ensureSurface(session);
   const full = Boolean(options.full);
   const meta = options.meta ?? {};
-  const view = buildView(session, options.limit);
+  const view = buildView(session, options.limit, options.overhead);
   const ordered = [...session.messages].sort((a, b) => a.seq - b.seq);
   const active = session.blocks.filter((block) => block.active);
   const restored = session.blocks.filter((block) => !block.active);

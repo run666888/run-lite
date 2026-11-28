@@ -2,12 +2,15 @@ import type {
   Attachment,
   Config,
   DirListing,
+  Drive,
   Effort,
+  EngineStatus,
   FileListing,
   Goal,
   Mode,
   ModePreset,
   ModelProfile,
+  NapcatStatus,
   PluginList,
   ProbeResult,
   QuickIcon,
@@ -124,8 +127,8 @@ export async function handoffSession(sessionId: string, full = false) {
   return (await response.json()) as Session & { filename: string; chars: number };
 }
 
-export async function listFiles(rel: string) {
-  const response = await fetch(`/api/files?path=${encodeURIComponent(rel)}`);
+export async function listFiles(rel: string, ws = 0) {
+  const response = await fetch(`/api/files?path=${encodeURIComponent(rel)}&ws=${ws}`);
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as FileListing;
 }
@@ -219,6 +222,22 @@ export async function removePlugin(id: string) {
   return (await response.json()) as PluginList;
 }
 
+export async function getEngine(sessionId: string) {
+  const response = await fetch(`/api/engine?session=${encodeURIComponent(sessionId)}`);
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as EngineStatus;
+}
+
+export async function setEngine(enabled: boolean) {
+  const response = await fetch("/api/engine", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as Config;
+}
+
 export async function getConfig() {
   const response = await fetch("/api/config");
   if (!response.ok) throw new Error(await readError(response));
@@ -236,6 +255,7 @@ export type ProviderPatch = {
 
 export async function saveConfig(patch: {
   workspace?: string;
+  workspaces?: string[];
   baseUrl?: string;
   model?: string;
   modelChoices?: string[];
@@ -252,6 +272,25 @@ export async function saveConfig(patch: {
   quickIcons?: QuickIcon[] | null;
   modePresets?: ModePreset[];
   defaultPreset?: string;
+  engine?: "bili" | "local";
+  fileOpen?: "builtin" | "system" | "ask";
+  qq?: {
+    enabled?: boolean;
+    baseUrl?: string;
+    token?: string;
+    secret?: string;
+    allow?: string[];
+    notify?: boolean;
+    workspace?: string;
+    autoApprove?: boolean;
+    sandbox?: { enabled: boolean; timeoutMs: number; outputBytes: number };
+  };
+  napcat?: {
+    dir?: string;
+    account?: string;
+    qqPath?: string;
+    autoStart?: boolean;
+  };
 }) {
   const response = await fetch("/api/config", {
     method: "PUT",
@@ -289,11 +328,34 @@ export async function answerQuestion(sessionId: string, id: string, answer: stri
   if (!response.ok) throw new Error(await readError(response));
 }
 
-export async function decide(sessionId: string, toolId: string, approved: boolean) {
+export async function testQq(userId?: string) {
+  const response = await fetch("/api/qq/test", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ userId }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as { ok: boolean; userId: string };
+}
+
+// NapCat 本体：状态与起停。起停会弹 UAC，界面只等结果。
+export async function napcatStatus() {
+  const response = await fetch("/api/napcat/status");
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as NapcatStatus;
+}
+
+export async function napcatAction(action: "start" | "stop" | "restart" | "open") {
+  const response = await fetch(`/api/napcat/${action}`, { method: "POST" });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as { note?: string; url?: string; started?: boolean; stopped?: boolean; restarted?: boolean };
+}
+
+export async function decide(sessionId: string, toolId: string, approved: boolean, remember = false) {
   const response = await fetch(`/api/sessions/${sessionId}/decide`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ toolId, approved }),
+    body: JSON.stringify({ toolId, approved, remember }),
   });
   if (!response.ok) throw new Error(await readError(response));
 }
@@ -305,12 +367,13 @@ export async function streamMessage(
   onEvent: (event: string, data: Record<string, unknown>) => void,
   signal?: AbortSignal,
   attachments: string[] = [],
+  drive: Drive = "once",
 ) {
   const response = await fetch(`/api/sessions/${sessionId}/messages`, {
     method: "POST",
     signal,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, mode, attachments }),
+    body: JSON.stringify({ text, mode, attachments, drive }),
   });
   if (!response.ok || !response.body) throw new Error(await readError(response));
 
@@ -335,6 +398,54 @@ export async function streamMessage(
       onEvent(event, data ? (JSON.parse(data) as Record<string, unknown>) : {});
     }
   }
+}
+
+// 会话长连接：桌面挂上它，QQ 通道、别的窗口在同一会话里跑出的回合都会推过来。
+const LIVE_EVENTS = [
+  "hello",
+  "started",
+  "token",
+  "think",
+  "tool",
+  "subagent",
+  "goal",
+  "context",
+  "plan",
+  "todos",
+  "question",
+  "usage",
+  "status",
+  "warning",
+  "error",
+  "done",
+] as const;
+
+export function sessionStream(
+  sessionId: string,
+  onEvent: (event: string, data: Record<string, unknown>) => void,
+) {
+  const source = new EventSource(`/api/sessions/${sessionId}/stream`);
+  const handlers: Array<[string, EventListener]> = [];
+  for (const name of LIVE_EVENTS) {
+    const handler: EventListener = (message) => {
+      let data: Record<string, unknown> = {};
+      const raw = (message as MessageEvent).data;
+      if (raw) {
+        try {
+          data = JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          data = {};
+        }
+      }
+      onEvent(name, data);
+    };
+    source.addEventListener(name, handler);
+    handlers.push([name, handler]);
+  }
+  return () => {
+    for (const [name, handler] of handlers) source.removeEventListener(name, handler);
+    source.close();
+  };
 }
 
 export async function listModels(patch: { providerId?: string; baseUrl?: string; apiKey?: string }) {

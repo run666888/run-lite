@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { currentEngine } from "./bili.mjs";
 
 // DeepSeek、OpenAI、Claude 的窗口和思考字段不能共用一套请求。
 // 占比只认 context.mjs 里的字数估算，不把接口返回的 usage 加进来。
@@ -40,6 +41,10 @@ export function providerProfile(config) {
     if (thinkingSet) thinking = config.thinking;
     else thinking = model !== "deepseek-chat";
   } else if (id === "anthropic") {
+    thinking = thinkingSet ? config.thinking : true;
+  } else if (id === "openai" || id === "compatible") {
+    // GPT / 兼容网关：思考过程不回传（thinkingKind 是 hidden），但深度这一档仍然有意义。
+    // 以前这里恒为 false，前端拿到的 thinking 永远是 false，深度滑杆就被钉死在「Off」、怎么拖都弹回去。
     thinking = thinkingSet ? config.thinking : true;
   }
 
@@ -169,7 +174,18 @@ export async function streamChat({ config, messages, tools, send, sendThink, sig
   }
 }
 
-// OpenCode Go 这类网关要求带上稳定的会话号，方便它复用提示缓存。
+// 装了 bili 引擎时，请求改走本机代理的隧道；引擎没起来就照原样直连。
+function routeThroughEngine(built, sessionId) {
+  const engine = currentEngine();
+  if (!engine?.active()) return built;
+  const tunneled = engine.tunnel(built.url);
+  if (!tunneled) return built;
+  built.url = tunneled;
+  // bili 认这个头当会话号：同一会话的压缩块和提示缓存都挂在它身上。
+  built.headers["x-session-affinity"] = `arca-${String(sessionId || "local").slice(0, 64)}`;
+  return built;
+}
+
 function extraHeaders(config, sessionId) {
   const headers = { "user-agent": "run-lite/1.0" };
   let host = "";
@@ -237,7 +253,26 @@ async function requestStream(profile, config, messages, tools, send, sendThink, 
   const built = profile.id === "anthropic"
     ? anthropicRequest(profile, config, messages, defs, false, legacyThinking, sessionId)
     : chatRequest(profile, config, messages, defs, false, sessionId);
-  const response = await call(built, signal);
+  const direct = { url: built.url, headers: { ...built.headers } };
+  routeThroughEngine(built, sessionId);
+  const routed = built.url !== direct.url;
+  let response;
+  try {
+    response = await call(built, signal);
+  } catch (error) {
+    // 隧道没通就退回直连，免得 bili 一挂整个会话都用不了。
+    if (!routed || signal?.aborted) throw error;
+    built.url = direct.url;
+    built.headers = direct.headers;
+    response = await call(built, signal);
+  }
+  if (!response.ok) {
+    if (routed && response.status >= 500) {
+      built.url = direct.url;
+      built.headers = direct.headers;
+      response = await call(built, signal);
+    }
+  }
   if (!response.ok) {
     const detail = await response.text();
     const error = new Error(explainStatus(response.status, detail));
@@ -246,6 +281,22 @@ async function requestStream(profile, config, messages, tools, send, sendThink, 
   }
   if (profile.id === "anthropic") return readAnthropic(response, send, sendThink);
   return readChat(response, send, sendThink);
+}
+
+// OpenAI 只有推理模型接受 reasoning_effort：o 系列、gpt-5。gpt-4.1 / gpt-4o 传了会直接 400。
+function acceptsEffort(profile) {
+  if (profile.id !== "openai") return true;
+  return /^(o[1-9]|o\d|gpt-5)/.test(String(profile.wireModel || "").toLowerCase());
+}
+
+// 界面上的档位比接口接受的更宽：xhigh/max 压到 high，none 压成各接口认的最低档，
+// 免得用户选了个 OpenAI 不认的值直接 400。
+function wireEffort(profile, effort) {
+  if (profile.id !== "openai") return effort;
+  const name = String(profile.wireModel || "").toLowerCase();
+  const off = /^gpt-5/.test(name) ? "minimal" : "low";
+  const table = { none: off, low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" };
+  return table[effort] ?? effort;
 }
 
 function chatRequest(profile, config, messages, tools, probe, sessionId = "") {
@@ -259,7 +310,7 @@ function chatRequest(profile, config, messages, tools, probe, sessionId = "") {
   if (probe) payload.max_tokens = 16;
   if (!probe && config.temperature != null) payload.temperature = config.temperature;
   if (!probe && config.maxTokens != null) payload.max_tokens = config.maxTokens;
-  if (!probe && config.effort) payload.reasoning_effort = config.effort;
+  if (!probe && config.effort && acceptsEffort(profile)) payload.reasoning_effort = wireEffort(profile, config.effort);
   if (tools.length && !probe) {
     payload.tools = tools.map((tool) => ({
       type: "function",
@@ -297,7 +348,7 @@ function anthropicRequest(profile, config, messages, tools, probe, legacyThinkin
     payload.thinking = { type: "enabled", budget_tokens: budget };
     payload.max_tokens = Math.max(8192, budget + 2048);
   }
-  if (!probe && config.temperature != null) payload.temperature = config.temperature;
+  if (!probe && !payload.thinking && config.temperature != null) payload.temperature = config.temperature;
   if (!probe && config.maxTokens != null) {
     payload.max_tokens =
       payload.thinking?.budget_tokens ? Math.max(config.maxTokens, payload.thinking.budget_tokens + 2048) : config.maxTokens;
@@ -481,8 +532,12 @@ function anthropicBlocks(message) {
 
 function normalizeUsage(usage) {
   if (!usage || typeof usage !== "object") return null;
-  const prompt = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.inputTokens ?? 0) || 0;
+  let prompt = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.inputTokens ?? 0) || 0;
   const completion = Number(usage.completion_tokens ?? usage.output_tokens ?? usage.outputTokens ?? 0) || 0;
+  const cacheRead = Number(usage.cache_read_input_tokens ?? 0) || 0;
+  const cacheWrite = Number(usage.cache_creation_input_tokens ?? 0) || 0;
+  // Anthropic 的 input_tokens 不含缓存读/写，账单口径要把这两块加回来。
+  if (usage.input_tokens !== undefined && (cacheRead || cacheWrite)) prompt += cacheRead + cacheWrite;
   const total = Number(usage.total_tokens ?? 0) || prompt + completion;
   const cacheHit =
     Number(
@@ -494,28 +549,57 @@ function normalizeUsage(usage) {
     ) || 0;
   const cacheMiss = Number(usage.prompt_cache_miss_tokens ?? 0) || Math.max(0, prompt - cacheHit);
   if (!prompt && !completion && !total) return null;
-  return { prompt, completion, total, cacheHit, cacheMiss };
+  return { prompt, completion, total, cacheHit, cacheMiss, cacheWrite };
+}
+
+// 流式接口会把用量拆到多个事件里（Anthropic 尤其明显），要合并而不是互相覆盖。
+function mergeUsage(previous, next) {
+  if (!next) return previous;
+  if (!previous) return next;
+  const pick = (a, b) => Math.max(Number(a) || 0, Number(b) || 0);
+  const prompt = pick(previous.prompt, next.prompt);
+  const completion = pick(previous.completion, next.completion);
+  const cacheHit = pick(previous.cacheHit, next.cacheHit);
+  return {
+    prompt,
+    completion,
+    // 分帧合并后总量要按合并后的 prompt + completion 重算，否则会偏小。
+    total: Math.max(pick(previous.total, next.total), prompt + completion),
+    cacheHit,
+    cacheMiss: pick(previous.cacheMiss, next.cacheMiss),
+    cacheWrite: pick(previous.cacheWrite, next.cacheWrite),
+  };
 }
 
 async function readChat(response, send, sendThink) {
-  const state = { content: "", thinking: "", calls: [], usage: null, finish: null };
+  const state = { content: "", thinking: "", calls: [], usage: null, finish: null, first: 0, last: 0 };
+  // 出字时长：首帧正文/思考到最后一帧之间的间隔。用它算生成速度，
+  // 比整轮墙钟（含工具执行与等待）和前端估算都准。
+  const mark = () => {
+    const now = Date.now();
+    if (!state.first) state.first = now;
+    state.last = now;
+  };
   await readSse(response, (json) => {
     if (json.error) {
       const raw = json.error?.message || json.error?.type || "";
       throw new Error(explainStatus(400, raw));
     }
-    if (json.usage) state.usage = normalizeUsage(json.usage) ?? state.usage;
+    // 有的家只在最后一帧带 usage，有的分帧带，统一合并取大值，避免后一帧把前一帧覆盖成 0。
+    if (json.usage) state.usage = mergeUsage(state.usage, normalizeUsage(json.usage));
     const choice = json.choices?.[0];
     if (!choice) return;
     if (choice.finish_reason) state.finish = String(choice.finish_reason);
     const delta = choice.delta ?? {};
     if (delta.content) {
       state.content += delta.content;
+      mark();
       send?.(delta.content);
     }
     const thought = delta.reasoning_content || delta.reasoning || "";
     if (thought && sendThink) {
       state.thinking += thought;
+      mark();
       sendThink(thought);
     } else if (thought) state.thinking += thought;
     for (const call of delta.tool_calls ?? []) absorbCall(state.calls, call);
@@ -525,9 +609,17 @@ async function readChat(response, send, sendThink) {
 }
 
 async function readAnthropic(response, send, sendThink) {
-  const state = { content: "", thinking: "", calls: [], blocks: [], usage: null };
+  const state = { content: "", thinking: "", calls: [], blocks: [], usage: null, first: 0, last: 0 };
+  const mark = () => {
+    const now = Date.now();
+    if (!state.first) state.first = now;
+    state.last = now;
+  };
   await readSse(response, (json) => {
-    if (json.usage) state.usage = normalizeUsage(json.usage) ?? state.usage;
+    // Anthropic 的输入用量在 message_start 的 json.message.usage 里，
+    // message_delta 只回 output_tokens，所以两个事件都要读、并且合并。
+    const raw = json.type === "message_start" ? json.message?.usage : json.usage;
+    if (raw) state.usage = mergeUsage(state.usage, normalizeUsage(raw));
     if (json.type === "message_delta" && json.delta?.stop_reason) state.finish = String(json.delta.stop_reason);
     if (json.type === "error") throw new Error(explainStatus(400, json.error?.message || ""));
     if (json.type === "content_block_start") {
@@ -550,10 +642,12 @@ async function readAnthropic(response, send, sendThink) {
     if (delta.type === "text_delta" && delta.text) {
       block.text += delta.text;
       state.content += delta.text;
+      mark();
       send?.(delta.text);
     } else if (delta.type === "thinking_delta" && delta.thinking) {
       block.thinking += delta.thinking;
       state.thinking += delta.thinking;
+      mark();
       sendThink?.(delta.thinking);
     } else if (delta.type === "signature_delta" && delta.signature) {
       block.signature += delta.signature;
@@ -589,7 +683,7 @@ async function readAnthropic(response, send, sendThink) {
 function absorbCall(calls, call) {
   const index = call.index ?? calls.length;
   if (!calls[index]) calls[index] = { id: "", name: "", arguments: "" };
-  if (call.id) calls[index].id += call.id;
+  if (call.id && !calls[index].id) calls[index].id = call.id;
   const fn = call.function ?? {};
   if (fn.name) calls[index].name += fn.name;
   if (typeof call.name === "string") calls[index].name += call.name;
@@ -602,6 +696,7 @@ function finish(state) {
     thinking: state.thinking,
     usage: state.usage ?? null,
     finish: state.finish ?? null,
+    ms: state.first ? Math.max(0, state.last - state.first) : 0,
     toolCalls: state.calls.filter((call) => call?.name).map((call) => ({
       id: call.id || randomUUID(),
       name: call.name,
@@ -614,13 +709,9 @@ async function readSse(response, onData) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
+  const flush = (text) => {
+    for (const line of text.split(/\r?\n/)) {
+      // 空行和 ": ping" 心跳都不带 data:，这里一并跳过。
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
       if (!data || data === "[DONE]") continue;
@@ -631,9 +722,21 @@ async function readSse(response, onData) {
         throw error;
       }
     }
+  };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) {
+      buffer += decoder.decode();
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    flush(lines.join("\n"));
   }
+  // 收尾：最后一个 data: 可能真的没有换行结尾，不能丢。
+  if (buffer.trim()) flush(buffer);
 }
-
 // 拉取模型清单：各家路径不同，按地址推断，拿不到就把原因说清楚。
 function modelsUrl(base) {
   const raw = String(base || "").trim().replace(/\/+$/, "");

@@ -9,6 +9,7 @@ export type SettingsSection =
   | "presets"
   | "skills"
   | "plugins"
+  | "qq"
   | "usage"
   | "workspace"
   | "about";
@@ -164,6 +165,10 @@ export type Session = {
   title: string;
   surface: "agent" | "editor";
   status: SessionStatus;
+  drive?: Drive;
+  /** 入口：桌面 local，QQ 桥 qq。分开统计、分开落点都靠它。 */
+  channel?: "local" | "qq";
+  qqUser?: string | null;
   workspace: string;
   updatedAt: number;
   messages: ChatMessage[];
@@ -208,6 +213,11 @@ export type UsageSummary = {
   agentTokens: number;
   weekday: { name: string; tokens: number }[];
   busiestWeekday: { name: string; tokens: number };
+  /** 按入口分开的用量：桌面与 QQ 各一份。 */
+  channels?: {
+    local: { sessions: number; tokens: number; turns: number };
+    qq: { sessions: number; tokens: number; turns: number };
+  };
 };
 
 export type SkillInfo = {
@@ -220,10 +230,14 @@ export type SkillInfo = {
 
 export type Effort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
+/** 工作模式：一轮说完之后要不要自己接着往下做。和权限模式是两条轴。 */
+export type Drive = "once" | "task" | "create" | "plan";
+
 export type ModePreset = {
   id: string;
   name: string;
   mode: Mode;
+  drive: Drive;
   thinking: boolean | null;
   temperature: number | null;
   maxTokens: number | null;
@@ -265,6 +279,9 @@ export type TurnUsage = {
   total: number;
   cacheHit: number;
   cacheMiss: number;
+  cacheWrite?: number;
+  /** 真正在出字的毫秒数（首帧到末帧），服务端测量，用来算生成速度。 */
+  ms?: number;
   at: number;
 };
 
@@ -305,8 +322,33 @@ export type ProviderConfig = {
   choices: string[];
 };
 
+export type EngineStats = {
+  contextTokens?: number;
+  contextWindow?: number;
+  blocks?: number;
+  requests?: number;
+  cacheHitPct?: number;
+  input?: number;
+  output?: number;
+};
+
+export type EngineInfo = {
+  state: "off" | "starting" | "running" | "error" | string;
+  version: string;
+  port: number;
+  running: boolean;
+  enabled: boolean;
+  available: boolean;
+  error: string;
+  entry: string;
+  log?: string[];
+};
+
+export type EngineStatus = EngineInfo & { stats?: EngineStats | null };
+
 export type Config = {
   workspace: string;
+  workspaces?: string[];
   baseUrl: string;
   model: string;
   modelChoices: string[];
@@ -330,10 +372,63 @@ export type Config = {
   efforts: Effort[];
   modelNotes?: string[];
   skills: Record<string, boolean>;
+  engine?: "bili" | "local";
+  fileOpen?: "builtin" | "system" | "ask";
+  engineAvailable?: boolean;
+  engineRunning?: boolean;
+  engineInfo?: EngineInfo;
   quickIcons: QuickIcon[];
   modePresets: ModePreset[];
   defaultPreset: string;
+  drive: Drive;
+  qq?: QqConfig;
+  napcat?: NapcatConfig;
   catalog: SkillInfo[];
+};
+
+// NapCat（OneBot 11）桥的配置。token / secret 只回「有没有填」，原件不出服务器。
+export type QqConfig = {
+  enabled: boolean;
+  baseUrl: string;
+  allow: string[];
+  notify: boolean;
+  /** QQ 通道专用的落点目录；空着就跟随当前工作区。 */
+  workspace: string;
+  /** 完全允许：QQ 来的操作不再等审批卡。 */
+  autoApprove: boolean;
+  /** QQ 通道单独的沙箱档位。 */
+  sandbox: { enabled: boolean; timeoutMs: number; outputBytes: number };
+  /** 按号分权：owner 拿主工作区、免审批与管理命令，其余白名单号是 member。 */
+  users: { id: string; role: "owner" | "member" }[];
+  hasToken: boolean;
+  hasSecret: boolean;
+};
+
+// NapCat 本体的安装与运行状态（服务端探测后回给界面）。
+export type NapcatConfig = {
+  dir: string;
+  account: string;
+  qqPath: string;
+  autoStart: boolean;
+  installed: boolean;
+  detectedDir: string;
+};
+
+export type NapcatStatus = {
+  installed: boolean;
+  dir: string;
+  qqPath: string;
+  launcher: string;
+  account: string;
+  httpHost: string;
+  httpPort: number;
+  httpOpen: boolean;
+  webuiOpen: boolean;
+  webuiPort: number;
+  online: boolean | null;
+  nickname: string;
+  userId: string;
+  running: boolean;
 };
 
 export type ProbeResult = {
