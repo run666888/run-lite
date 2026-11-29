@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RUN-LITE · 本地 AI Agent</title>
+<meta name="description" content="RUN-LITE 是一个跑在自己电脑上的 AI Agent：读写文件、跑命令、看网页，把对话、工具和工作区收在同一个窗口里，还能接 QQ。" />
+<style>
+  :root {
+    --bg: #f6f5f1;
+    --panel: #ffffff;
+    --ink: #1d1c1a;
+    --muted: #6d6a63;
+    --line: #e4e1da;
+    --accent: #c96442;
+    --code: #2b2a27;
+    --mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+    --sans: "Anthropic Sans", Inter, "Noto Sans SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --serif: "Anthropic Serif", "Noto Serif", "Noto Serif SC", Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.75 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
+  header {
+    padding: 76px 0 52px;
+    border-bottom: 1px solid var(--line);
+    background:
+      radial-gradient(900px 300px at 15% -10%, rgba(201, 100, 66, .12), transparent 60%),
+      radial-gradient(700px 260px at 90% 0%, rgba(90, 130, 200, .10), transparent 60%);
+  }
+  .mark { font: 600 15px/1 var(--mono); letter-spacing: .22em; color: var(--accent); }
+  h1 { font: 600 clamp(38px, 7vw, 62px)/1.08 var(--serif); margin: 18px 0 14px; letter-spacing: -.01em; }
+  .lede { font-size: 18px; color: var(--muted); max-width: 620px; margin: 0; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 11px 20px; border-radius: 11px; font-weight: 600; font-size: 15px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    box-shadow: 0 1px 0 rgba(0,0,0,.03);
+  }
+  .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  main { padding: 56px 0 20px; }
+  h2 { font: 600 15px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 22px; }
+  section { margin-bottom: 54px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 20px 18px;
+  }
+  .card h3 { font-size: 16px; margin: 0 0 8px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.7; }
+  pre {
+    background: var(--code); color: #efeae2; padding: 16px 18px; border-radius: 12px;
+    font: 13.5px/1.7 var(--mono); overflow: auto; margin: 0;
+  }
+  pre .c { color: #9c978d; }
+  .steps li { margin-bottom: 10px; }
+  footer { border-top: 1px solid var(--line); padding: 28px 0 64px; color: var(--muted); font-size: 14px; }
+  footer a { color: var(--muted); }
+  .pill { display: inline-block; font: 12px/1 var(--mono); padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); margin-right: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="mark">RUN-LITE</div>
+    <h1>跑在自己电脑上的<br />AI Agent。</h1>
+    <p class="lede">读写文件、跑命令、查网页，把对话、工具调用和工作区收在同一个窗口里；还能通过 QQ 继续聊同一个会话。</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/run666888/run-lite/releases/latest">下载 Windows 版</a>
+      <a class="btn" href="https://github.com/run666888/run-lite">GitHub 仓库</a>
+      <a class="btn" href="https://github.com/run666888/run-lite/releases">全部版本</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section>
+    <h2>它做什么</h2>
+    <div class="grid">
+      <div class="card">
+        <h3>本地工作区</h3>
+        <p>会话绑定到一个文件夹，Agent 在里面读、写、搜索、跑命令。新建时校验目录，右键就能把对话挪到别的文件夹。</p>
+      </div>
+      <div class="card">
+        <h3>上下文管理</h3>
+        <p>接 billion-context 引擎做压缩与检索；本地模式也会在接近窗口时自动收起最老的段落，百分比按系统提示、工具定义和结果算。</p>
+      </div>
+      <div class="card">
+        <h3>QQ 通道</h3>
+        <p>NapCat 接进来，私聊里发任务；owner 号免审批、直接用主工作区，还能发 <code>/help</code> 之类管理命令。</p>
+      </div>
+      <div class="card">
+        <h3>两端同步</h3>
+        <p>QQ 和桌面共用一条会话事件流：QQ 那边在跑，桌面实时看到思考、工具和正文；桌面发的消息带「【桌面】」推到 QQ。</p>
+      </div>
+      <div class="card">
+        <h3>多模型</h3>
+        <p>OpenAI / Anthropic / DeepSeek / OpenCode 兼容接口，按模型配置窗口与思考强度，随时切换。</p>
+      </div>
+      <div class="card">
+        <h3>开源</h3>
+        <p>Apache-2.0。源码、打包脚本、插件目录都在仓库里，改完自己打一个安装包就行。</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>下载</h2>
+    <ul class="steps">
+      <li><a href="https://github.com/run666888/run-lite/releases/latest">安装版</a>：<code>RUN-LITE-Setup-x.y.z.exe</code>，装到用户目录，不需要管理员权限。</li>
+      <li><a href="https://github.com/run666888/run-lite/releases/latest">便携版</a>：<code>RUN-LITE-x.y.z-portable-win-x64.zip</code>，解压双击 <code>RUN-LITE.exe</code>，数据在旁边的 <code>data/</code>。</li>
+      <li>未做代码签名，第一次运行 Windows 会提示「未知发布者」，选「仍要运行」。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>从源码跑</h2>
+<pre><span class="c"># 需要 Node.js 22+ 和 pnpm / npm</span>
+git clone https://github.com/run666888/run-lite.git
+cd run-lite
+npm install
+npm run dev        <span class="c"># 开发模式</span>
+npm run package    <span class="c"># 打安装包，产物在 release/</span></pre>
+  </section>
+
+  <section>
+    <h2>说明</h2>
+    <p>
+      <span class="pill">Windows x64</span>
+      <span class="pill">Electron</span>
+      <span class="pill">Apache-2.0</span>
+      <span class="pill">数据留在本地</span>
+    </p>
+    <p style="color:var(--muted)">会话、设置、API Key 都存在本机的 <code>data/</code> 里，不上传任何服务器；模型请求由你自己填的接口地址发出。Anthropic 字体只用于本地界面渲染，不在 Apache-2.0 授权范围内。</p>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/run666888/run-lite">GitHub</a> ·
+    <a href="https://github.com/run666888/run-lite/releases">Releases</a> ·
+    <a href="https://github.com/run666888/run-lite/blob/main/LICENSE">Apache-2.0</a>
+    <div style="margin-top:8px">© 2026 run666888</div>
+  </div>
+</footer>
+</body>
+</html>
