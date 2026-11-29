@@ -57,6 +57,9 @@ let quitting = false;
 let stopping = false;
 let runtimeRestarts = 0;
 let runtimePort = 0;
+// 同一时刻只允许有一个「启动运行时」在跑：热重载和退出自动重启曾经各起一个，
+// 两个运行时抢同一份数据，表现就是对话丢、端口来回跳。
+let startPromise = null;
 
 function showWindow() {
   if (!win) return;
@@ -154,7 +157,22 @@ async function reachable(url, tries = 150) {
 }
 
 // 用 Electron 自带的 Node 跑运行时，机器上不需要另外装 node。
-async function startRuntime() {
+function startRuntime() {
+  if (startPromise) return startPromise;
+  startPromise = doStartRuntime().finally(() => {
+    startPromise = null;
+  });
+  return startPromise;
+}
+
+async function doStartRuntime() {
+  // 上一份运行时还活着就先请它退出：两个运行时共写一份 sessions.json，
+  // 各自的内存快照会互相覆盖，用户表现是「刚发的几句对话没了」。
+  if (runtime) {
+    await stopRuntime();
+  }
+  // 上一轮 stopRuntime 留下的标志要清掉，否则新运行时真挂了也不会被自动拉起。
+  stopping = false;
   const port = await stablePort();
   runtimePort = port;
   note(`启动运行时，端口 ${port}`);
@@ -180,19 +198,27 @@ async function startRuntime() {
     runtimeLog(chunk);
   });
   child.on("exit", (code, signal) => {
-    if (runtime === child) runtime = null;
+    const current = runtime === child;
+    if (current) runtime = null;
     runtimeLog(`运行时退出 code=${code} signal=${signal ?? ""}`);
     if (quitting) return;
+    // 已经被新运行时替换掉的旧进程，退出时不再触发重启；否则会越重启越多。
+    if (!current) {
+      if (stopping) stopping = false;
+      return;
+    }
     if (stopping) {
       stopping = false;
       return;
     }
+    // 已经有启动在进行（热重载或上一次自动重启）就交给它，别并排再起一个。
+    if (startPromise) return;
     // 运行时没了，界面只剩一个连不上的壳。自动拉起来，别让用户对着灰屏重启程序。
     if (runtimeRestarts >= 3) {
       runtimeLog("连续重启 3 次仍失败，停止自动重启");
       win?.webContents.send("win:notice", {
         kind: "error",
-        message: "运行时反复退出，已停止自动重启。日志在 data/logs/runtime.log。",
+        message: "运行时反复退出，已停止自动重启。日志在 data/electron/logs/runtime.log。",
       });
       return;
     }
@@ -248,9 +274,11 @@ function applyHotReload(kind) {
       return;
     }
     if (kind === "runtime") {
+      // 先立旗子：这次退出是我们主动干的，exit 回调别再排一次自动重启，
+      // 否则它会和这里同时 startRuntime，起出两个运行时。
+      stopping = true;
       await requestShutdown();
-      stopRuntime();
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await stopRuntime();
       try {
         const url = await startRuntime();
         win?.loadURL(url);
@@ -283,6 +311,7 @@ function watchHotFiles() {
     try {
       const watcher = fs.watch(dir, { recursive: true }, (_event, file) => {
         if (!file || String(file).includes("server.mjs.tmp")) return;
+        note(`watch ${kind}: ${file}`);
         queueHotReload(kind);
       });
       hotWatchers.push(watcher);
@@ -418,15 +447,26 @@ async function requestShutdown() {
   }
 }
 function stopRuntime() {
-  if (!runtime) return;
+  if (!runtime) return Promise.resolve();
   const child = runtime;
   runtime = null;
   stopping = true;
-  if (process.platform === "win32") {
-    spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-  } else {
-    child.kill("SIGTERM");
-  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    child.once("exit", done);
+    // 落盘、收尾一般几十毫秒；最多等 3 秒，别让热重载卡死在这里。
+    setTimeout(done, 3000);
+    if (process.platform === "win32") {
+      spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    } else {
+      child.kill("SIGTERM");
+    }
+  });
 }
 
 nativeTheme.themeSource = "dark";

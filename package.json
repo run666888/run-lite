@@ -6,6 +6,7 @@
   "type": "module",
   "description": "RUN-LITE：本地优先的 AI Agent 桌面工作台",
   "author": "run666888",
+  "license": "Apache-2.0",
   "main": "desktop/main.mjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",

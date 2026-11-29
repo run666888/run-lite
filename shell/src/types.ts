@@ -170,6 +170,8 @@ export type Session = {
   channel?: "local" | "qq";
   qqUser?: string | null;
   workspace: string;
+  /** 记录的文件夹已经不在了（被删/被移走）——界面要提示，免得工具报错让人摸不着头脑。 */
+  workspaceMissing?: boolean;
   updatedAt: number;
   messages: ChatMessage[];
   plan: PlanStep[];

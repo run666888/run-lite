@@ -40,16 +40,21 @@ function crumbs(full: string) {
 export function WorkspacePicker({
   config,
   mode = "switch",
+  startAt,
+  onMove,
   onClose,
   onChanged,
 }: {
   config: Config;
-  mode?: "switch" | "add";
+  mode?: "switch" | "add" | "move";
+  startAt?: string;
+  onMove?: (destination: string) => Promise<void>;
   onClose: () => void;
   onChanged: (config: Config) => void;
 }) {
-  const [target, setTarget] = useState(config.workspace);
-  const [typed, setTyped] = useState(config.workspace);
+  const initial = startAt || config.workspace;
+  const [target, setTarget] = useState(initial);
+  const [typed, setTyped] = useState(initial);
   const [listing, setListing] = useState<DirListing | null>(null);
   const [recent, setRecent] = useState<string[]>(recentWorkspaces);
   const [error, setError] = useState("");
@@ -59,9 +64,9 @@ export function WorkspacePicker({
   const [createBusy, setCreateBusy] = useState(false);
 
   useEffect(() => {
-    setTyped(config.workspace);
-    setTarget(config.workspace);
-  }, [config.workspace]);
+    setTyped(initial);
+    setTarget(initial);
+  }, [initial]);
 
   useEffect(() => {
     let cancel = false;
@@ -96,6 +101,19 @@ export function WorkspacePicker({
 
   async function choose(destination: string) {
     if (busy) return;
+    if (mode === "move") {
+      setBusy(true);
+      setError("");
+      try {
+        await onMove?.(destination);
+        onClose();
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "没有移到这个文件夹");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (mode === "add" && added.some((item) => same(item, destination))) {
       setError("这个文件夹已经在列表里了。");
       return;
@@ -145,7 +163,7 @@ export function WorkspacePicker({
     <div className="ws-backdrop" role="presentation" onClick={onClose}>
       <div className="ws-pop" role="dialog" aria-modal="true" aria-label="选择工作区" onClick={(event) => event.stopPropagation()}>
         <header>
-          <strong>{mode === "add" ? "再挂一个文件夹" : "工作区"}</strong>
+          <strong>{mode === "add" ? "再挂一个文件夹" : mode === "move" ? "这个对话的文件放在哪" : "工作区"}</strong>
           <div className="ws-head-acts">
             <button className="text-button" type="button" onClick={() => setCreating((value) => !value)}>
               新建文件夹
@@ -156,15 +174,29 @@ export function WorkspacePicker({
           </div>
         </header>
 
-        {recent.length > 0 && (
-          <div className="ws-recent">
-            {recent.map((item) => (
-              <button key={item} type="button" data-current={item === config.workspace ? "true" : "false"} title={item} onClick={() => setTarget(item)}>
-                {shortPath(item)}
-              </button>
-            ))}
-          </div>
-        )}
+        {(() => {
+          // 最近用过的 + 已经挂上的文件夹，合成一排快捷入口；当前落点高亮。
+          const quick = [...new Set([...recent, ...added])].filter(Boolean).slice(0, 10);
+          if (!quick.length) return null;
+          return (
+            <div className="ws-recent">
+              {quick.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  data-current={same(item, target) ? "true" : "false"}
+                  title={item}
+                  onClick={() => {
+                    setTarget(item);
+                    setTyped(item);
+                  }}
+                >
+                  {shortPath(item)}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
 
         <div className="ws-path">
           <button className="icon-button" type="button" aria-label="上一级" disabled={!listing?.parent} onClick={() => listing?.parent && setTarget(listing.parent)}>
@@ -264,12 +296,16 @@ export function WorkspacePicker({
             {busy
               ? mode === "add"
                 ? "正在添加"
-                : "切换中"
+                : mode === "move"
+                  ? "正在移动"
+                  : "切换中"
               : mode === "add"
                 ? "把这个文件夹挂上"
-                : target === config.workspace
-                  ? "当前工作区"
-                  : "用这个文件夹"}
+                : mode === "move"
+                  ? "把这个对话移到这里"
+                  : target === config.workspace
+                    ? "当前工作区"
+                    : "用这个文件夹"}
           </button>
         </footer>
       </div>

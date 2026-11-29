@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { listTree, localIntent, resolveInside, tools as fileTools } from "./tools.mjs";
 import { autoCompact, contextIntent, contextTools, ensureSurface, estimateTokens, exportHandoff, projectMessages, restoreBlock, stamp } from "./context.mjs";
 import { projectMemory, projectMemoryBrief } from "./memory.mjs";
+import { listSkills, skillsBlock } from "./skills.mjs";
+import { acquireInstanceLock } from "./instance.mjs";
 import { UsageStore } from "./usage.mjs";
 import { fetchModels, modelTuning, probeModel, providerProfile, streamChat } from "./providers.mjs";
 import { webTools } from "./web.mjs";
@@ -214,6 +216,18 @@ const PORT = Number(process.env.ARCA_PORT) || 3871;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DATA = process.env.ARCA_DATA ? path.resolve(process.env.ARCA_DATA) : path.join(ROOT, "data");
 fs.mkdirSync(DATA, { recursive: true });
+
+// 一份数据只允许一个运行时：多开时各自持有旧的内存快照，会把最新对话覆盖掉。
+try {
+  acquireInstanceLock(DATA);
+} catch (error) {
+  if (error?.code === "DATA_IN_USE") {
+    console.error(error.message);
+    console.error("先关掉已经开着的 RUN-LITE，或结束占用这份数据的运行时，再启动。");
+    process.exit(1);
+  }
+  throw error;
+}
 const CONFIG_PATH = path.join(DATA, "config.json");
 const SESSIONS_PATH = path.join(DATA, "sessions.json");
 const DIST = path.join(ROOT, "shell", "dist");
@@ -561,21 +575,58 @@ applyEngine();
 
 const loadedSessions = loadJson(SESSIONS_PATH, []);
 const sessions = Array.isArray(loadedSessions) ? loadedSessions : [];
+
+// 每小时留一份会话快照（最多 24 份）。.bak 只能救上一次写盘，
+// 真碰上「跑着跑着整段对话没了」，一小时内的版本还能从 backups/ 里翻回来。
+let snapshotHour = "";
+function snapshotSessions() {
+  try {
+    const now = new Date();
+    const hour = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}`;
+    if (hour === snapshotHour) return;
+    snapshotHour = hour;
+    if (!fs.existsSync(SESSIONS_PATH)) return;
+    const dir = path.join(DATA, "backups");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(SESSIONS_PATH, path.join(dir, `sessions-${hour}.json`));
+    const keep = fs
+      .readdirSync(dir)
+      .filter((name) => /^sessions-\d{8}-\d{2}\.json$/.test(name))
+      .sort();
+    for (const name of keep.slice(0, Math.max(0, keep.length - 24))) {
+      fs.rmSync(path.join(dir, name), { force: true });
+    }
+  } catch {
+    // 快照失败不影响正常写盘
+  }
+}
+
+// 写盘前先留一份上一版：真出了意外，还能把上一次的对话捞回来。
+function saveSessions() {
+  try {
+    if (fs.existsSync(SESSIONS_PATH)) fs.copyFileSync(SESSIONS_PATH, `${SESSIONS_PATH}.bak`);
+  } catch {
+    // 备份失败不挡主流程
+  }
+  snapshotSessions();
+  try {
+    writeJson(SESSIONS_PATH, sessions);
+  } catch (error) {
+    // 以前这里把错误吞了，结果内存和磁盘悄悄分叉；至少留下痕迹。
+    console.error("[save] 会话写盘失败：", error?.message || error);
+  }
+}
 for (const session of sessions) {
   if (typeof session.workspace !== "string" || !session.workspace.trim()) session.workspace = config.workspace;
   session.surface = session.surface === "editor" ? "editor" : "agent";
   session.drive = normalizeDrive(session.drive, config.drive);
   // 老会话里没记通道，靠 qqUser 补上：QQ 通道要单独统计、单独落点。
   if (!session.channel) session.channel = session.qqUser ? "qq" : "local";
-  // QQ 会话按号分档：owner 用主工作区，member 仍各自一个文件夹（老会话也顺手纠正）。
+  // QQ 会话按号分档：默认都落在通道自己的文件夹（一个号一个目录）；
+  // 只有用户点过「换文件夹」的会话才保留自定义落点。
   if (session.channel === "qq" && session.qqUser) {
     session.qqRole = qqRole(config.qq, session.qqUser);
-    const personal = qqAccountWorkspace(session.qqUser);
-    if (session.qqRole === "owner") {
-      if (!session.workspace || session.workspace === personal) session.workspace = config.workspace;
-    } else if (!session.workspace || session.workspace === config.workspace) {
-      session.workspace = personal;
-    }
+    if (!session.workspace || !session.workspaceCustom) session.workspace = qqAccountWorkspace(session.qqUser);
   }
   if (!Array.isArray(session.subagents)) session.subagents = [];
   if (session.status === "running" || session.status === "attention") {
@@ -599,6 +650,11 @@ for (const session of sessions) {
     limit: providerProfile(config).contextLimit,
   }).view;
 }
+// 会话里用到的目录即使不在「已打开文件夹」里（老数据、手改过的 config），
+// 也补登记一次，避免文件树与工具落点各看各的。
+for (const session of sessions) {
+  if (session.workspace) registerWorkspace(session.workspace);
+}
 const usage = new UsageStore(path.join(DATA, "usage.json"));
 usage.seed(sessions);
 
@@ -609,7 +665,7 @@ function saveSessionsSoon() {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     try {
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
     } catch {
       // 写不进去不能影响对话
     }
@@ -618,7 +674,7 @@ function saveSessionsSoon() {
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     try {
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
     } catch {
       // 尽力而为
     }
@@ -831,14 +887,33 @@ function normalizeConfig(raw) {
     const resolved = path.resolve(item.trim());
     if (!workspaceList.includes(resolved)) workspaceList.push(resolved);
   }
-  const primaryWorkspace =
+  const primaryConfigured =
     typeof source.workspace === "string" && source.workspace.trim()
       ? path.resolve(source.workspace.trim())
       : defaultWorkspace;
-  if (!workspaceList.length) workspaceList.push(primaryWorkspace);
-  else if (!workspaceList.includes(primaryWorkspace)) workspaceList.unshift(primaryWorkspace);
+  if (!workspaceList.length) workspaceList.push(primaryConfigured);
+  else if (!workspaceList.includes(primaryConfigured)) workspaceList.unshift(primaryConfigured);
+  // QQ 通道按号建的目录（D:\RUN-LITE-QQ\<号>）只是会话落点，不能当主工作区：
+  // 一旦它成了主工作区，新会话全落进 QQ 文件夹，侧栏分组也会跟着错位。
+  const qqRootRaw = typeof source.qq?.workspace === "string" ? source.qq.workspace.trim() : "";
+  const qqRoot = qqRootRaw ? path.resolve(qqRootRaw) : "";
+  const underQqRoot = (target) => Boolean(qqRoot) && (target === qqRoot || target.startsWith(`${qqRoot}${path.sep}`));
+  let primaryWorkspace = primaryConfigured;
+  if (underQqRoot(primaryWorkspace)) {
+    primaryWorkspace = workspaceList.find((item) => !underQqRoot(item)) ?? defaultWorkspace;
+  }
+  // 主工作区排在列表首位，界面上「当前文件夹」也就不会乱跳。
+  if (workspaceList.includes(primaryWorkspace)) {
+    const index = workspaceList.indexOf(primaryWorkspace);
+    if (index > 0) {
+      workspaceList.splice(index, 1);
+      workspaceList.unshift(primaryWorkspace);
+    }
+  } else {
+    workspaceList.unshift(primaryWorkspace);
+  }
   const out = {
-    workspace: workspaceList[0],
+    workspace: primaryWorkspace,
     workspaces: workspaceList,
     baseUrl,
     model,
@@ -882,13 +957,64 @@ function rootList() {
   return list.length ? list : [config.workspace];
 }
 
-function rootAt(index) {
+function samePath(a, b) {
+  const norm = (value) => String(value ?? "").trim().replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
+  const one = norm(a);
+  return one !== "" && one === norm(b);
+}
+
+function isDirectory(target) {
+  try {
+    return fs.statSync(target).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// 会话/请求带来的工作区路径必须是绝对路径 + 真实存在的文件夹，否则工具沙箱、
+// 文件树、侧栏分组全都会跟着错位（相对路径还会被解析到别的盘符上）。
+function normalizeWorkspace(raw, fallback = config.workspace) {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) {
+    if (isDirectory(fallback)) return fallback;
+    throw new Error("没有可用的工作区。");
+  }
+  const resolved = path.resolve(text);
+  if (!isDirectory(resolved)) throw new Error(`「${resolved}」不存在，或者不是一个文件夹。`);
+  return resolved;
+}
+
+// 会话用到的目录自动进「已打开文件夹」列表：否则 /files、/raw 按 ws 找根时会因为
+// 不在列表里而悄悄退回当前工作区，文件树显示的就成了别的目录。
+function registerWorkspace(target) {
+  const list = Array.isArray(config.workspaces) ? config.workspaces : [];
+  if (!isDirectory(target)) return false;
+  if (list.some((root) => samePath(root, target))) return false;
+  config.workspaces = [...list, target];
+  try {
+    writeJson(CONFIG_PATH, config);
+  } catch (error) {
+    console.error("[workspace] 记账新目录失败：", error?.message || error);
+  }
+  return true;
+}
+
+function rootAt(ws) {
   const list = rootList();
-  const i = Number(index);
-  if (Number.isFinite(i) && i >= 0 && i < list.length) return list[i];
+  const raw = typeof ws === "string" ? ws.trim() : "";
+  // 请求里的 ws 可能是「第几个文件夹」，也可能是具体路径；路径优先，找不到再回退。
+  if (raw && !/^\d+$/.test(raw)) {
+    const target = path.resolve(raw);
+    const hit = list.find((root) => samePath(root, target));
+    if (hit) return hit;
+    if (isDirectory(target) && sessions.some((session) => samePath(session.workspace, target))) return target;
+    return list.find((root) => samePath(root, config.workspace)) ?? list[0];
+  }
+  const i = Number(raw || NaN);
+  if (Number.isInteger(i) && i >= 0 && i < list.length) return list[i];
   // 没指定文件夹时，先认当前工作区，而不是列表里的第一个——
   // 否则「工作区是 D:\curfirst、列表第一个是 D:\carcode」时，相对路径全会找错地方。
-  return list.find((root) => root === config.workspace) ?? list[0];
+  return list.find((root) => samePath(root, config.workspace)) ?? list[0];
 }
 
 // 请求里的路径可以是工作区内的相对路径，也可以是某个已打开文件夹下的绝对路径。
@@ -922,8 +1048,29 @@ function resolveRequestPath(asked, ws) {
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(value, null, 2));
-  fs.renameSync(temporary, file);
+  const payload = JSON.stringify(value, null, 2);
+  fs.writeFileSync(temporary, payload);
+  // Windows 上杀毒/索引偶尔短暂占住目标文件，rename 会报 EPERM；退避重试几次，
+  // 实在换不过去就直接覆盖写，别让一次偶发失败把整轮对话丢在内存里。
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.renameSync(temporary, file);
+      return;
+    } catch (error) {
+      const retryable = error?.code === "EPERM" || error?.code === "EBUSY" || error?.code === "EACCES";
+      if (!retryable) throw error;
+      if (attempt >= 4) {
+        fs.writeFileSync(file, payload);
+        try {
+          fs.unlinkSync(temporary);
+        } catch {
+          // 临时文件删不掉不影响主流程
+        }
+        return;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60 * (attempt + 1));
+    }
+  }
 }
 
 function validWindow(value) {
@@ -1105,6 +1252,7 @@ function publicSession(session) {
     title: session.title,
     status: session.status,
     workspace: session.workspace,
+    workspaceMissing: !isDirectory(session.workspace),
     updatedAt: session.updatedAt,
     messages: session.messages.map(publicMessage),
     surface: session.surface ?? "agent",
@@ -1502,6 +1650,7 @@ function systemPrompt(workspace = config.workspace) {
     "需要分头查文件时，调用子智能体，不要把整段历史塞给它。",
     ...tuningNotes(),
     projectMemory(workspace).block,
+    skillsBlock(workspace),
   ].join("");
 }
 
@@ -1975,14 +2124,20 @@ async function runSubagent(args, signal, host) {  const task = String(args.task 
   host.emit("subagent", { toolId: host.toolId, ...agent, text: `正在单独处理：${task.slice(0, 80)}` });
   const allowed = [...fileTools, ...exploreTools].filter((tool) => config.skills[tool.id] !== false);
   let speech = "";
-  // 子智能体的真实用量：每轮接口返回的 prompt+completion 累计，别再按字数估。
+  // 子智能体的真实用量：prompt 记输入、completion 记输出，别再按字数估。
   let used = 0;
+  let usedPrompt = 0;
   const addUsage = (result) => {
     const usage = result?.usage;
     if (!usage) return;
-    used += Number(usage.total ?? 0) || Number(usage.prompt ?? 0) + Number(usage.completion ?? 0);
+    const prompt = Number(usage.prompt) || 0;
+    const total = Number(usage.total) || 0;
+    const completion = Number(usage.completion) || Math.max(0, total - prompt);
+    usedPrompt += prompt;
+    used += completion;
   };
   if (!config.apiKey) {
+    agent.local = true;
     const intent = localIntent(task);
     const toolDef = intent && allowed.find((tool) => tool.id === intent.id);
     if (!toolDef) {
@@ -2097,6 +2252,7 @@ async function runSubagent(args, signal, host) {  const task = String(args.task 
   const detail = speech.slice(0, 1500);
   agent.state = "done";
   agent.tokens = used;
+  agent.promptTokens = usedPrompt;
   agent.summary = speech.replace(/\s+/g, " ").slice(0, 240);
   agent.detail = speech.slice(0, 4000);
   agent.endedAt = Date.now();
@@ -2162,7 +2318,7 @@ async function runTurn(session, body, emit, isAborted, signal) {
       emit("warning", session.lastWarning);
       // 中断的回合也烧了 token，先把这一轮已有的输出记进账本，否则会永久漏记。
       usage.record(session, userMessage.seq);
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       return;
     }
     finish(session, plan, emit);
@@ -2176,7 +2332,7 @@ async function runTurn(session, body, emit, isAborted, signal) {
       session.updatedAt = Date.now();
       emit("warning", session.lastWarning);
       usage.record(session, userMessage.seq);
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       return;
     }
     // 报错也要把已经产生的输出记进账本，别让 token 白烧。
@@ -2203,7 +2359,7 @@ function finish(session, plan, emit) {
   emit("goal", session.goal);
   emit("status", { status: "idle" });
   emit("done", { session: publicSession(session) });
-  writeJson(SESSIONS_PATH, sessions);
+  saveSessions();
   // 从 QQ 发起的回合，做完把结果回推到那个号上。
   if (session.qqUser) {
     const last = [...session.messages].reverse().find((message) => message.role === "assistant");
@@ -2299,7 +2455,7 @@ async function qqAdmin(userId, text) {
       const own = sessions.find((item) => item.qqUser === String(userId));
       if (own) own.drive = value;
       save();
-      if (own) writeJson(SESSIONS_PATH, sessions);
+      if (own) saveSessions();
       await reply(`驱动换成 ${value} 了。`);
       return true;
     }
@@ -2362,8 +2518,8 @@ async function qqAdmin(userId, text) {
       const own = sessions.find((item) => item.qqUser === id);
       if (own) {
         own.qqRole = value;
-        own.workspace = value === "owner" ? config.workspace : qqAccountWorkspace(id);
-        writeJson(SESSIONS_PATH, sessions);
+        if (!own.workspaceCustom) own.workspace = qqAccountWorkspace(id);
+        saveSessions();
       }
       await reply(`${id} 现在是 ${value} 了。`);
       return true;
@@ -2390,14 +2546,13 @@ async function qqTurn(userId, text) {
   const role = qqRole(config.qq, id);
   let session = sessions.find((item) => item.qqUser === id);
   if (!session) {
-    // owner 落到主工作区；访客还是自己的目录，互不打扰。
-    const workspace = role === "owner" ? config.workspace || qqAccountWorkspace(id) : qqAccountWorkspace(id);
+    // 每个号一个文件夹（QQ-Lite 自己的落点）；需要主目录时在界面上点「换文件夹」。
     session = {
       id: randomUUID(),
       title: `QQ · ${id}`,
       status: "idle",
       surface: "agent",
-      workspace,
+      workspace: qqAccountWorkspace(id),
       channel: "qq",
       qqRole: role,
       updatedAt: Date.now(),
@@ -2407,7 +2562,7 @@ async function qqTurn(userId, text) {
     };
     if (config.drive) session.drive = config.drive;
     sessions.unshift(session);
-    writeJson(SESSIONS_PATH, sessions);
+    saveSessions();
   }
   session.qqRole = role;
   const answer = String(text ?? "").trim();
@@ -2481,7 +2636,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ ok: true }));
     try {
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
     } catch {
       // 落盘失败也要退
     }
@@ -2540,6 +2695,13 @@ const server = http.createServer(async (req, res) => {
       const event = body && typeof body === "object" ? body : {};
       if (event.post_type !== "message") {
         sendJson(res, 200, { ok: true, ignored: event.post_type ?? "unknown" });
+        return;
+      }
+      // 只接私聊。群里刷屏的每条消息都会走到这里（NapCat 会把所在群的消息全推过来），
+      // 以前不分群聊/私聊，结果群里随口一句话也会被当成指令开一个回合。
+      const messageType = event.message_type ?? "private";
+      if (messageType !== "private") {
+        sendJson(res, 200, { ok: true, ignored: "not-private" });
         return;
       }
       const userId = String(event.user_id ?? "");
@@ -2617,7 +2779,9 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         next.workspaces = list;
-        next.workspace = list[0];
+        // 删掉或重排文件夹时不要把当前工作区硬改成列表第一个：
+        // 当前工作区还在列表里就留着，不在了才退到第一个。
+        if (!list.includes(next.workspace)) next.workspace = list[0];
       }
       if (typeof body.workspace === "string" && body.workspace.trim()) {
         const workspace = path.resolve(body.workspace.trim());
@@ -3165,6 +3329,17 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/skills") {
+      const workspace = rootAt(url.searchParams.get("ws"));
+      const { root, skills } = listSkills(workspace);
+      sendJson(res, 200, {
+        workspace,
+        root,
+        skills: skills.map(({ name, description, rel }) => ({ name, description, path: rel })),
+      });
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/plugins") {
       sendJson(res, 200, { root: PLUGIN_ROOT, plugins: publicPlugins(pluginState.plugins) });
       return;
@@ -3204,8 +3379,17 @@ const server = http.createServer(async (req, res) => {
           recursive: true,
           filter: (file) => !/(^|[\\/])(node_modules|\.git)([\\/]|$)/.test(file),
         });
+        // 装完一律先禁用：入口 import 时就执行插件顶层代码，
+        // 不能在用户看清权限、明确点开之前就跑起来。
+        const installed = JSON.parse(fs.readFileSync(path.join(destination, "plugin.json"), "utf8"));
+        installed.enabled = false;
+        writeJson(path.join(destination, "plugin.json"), installed);
         await refreshPlugins();
-        sendJson(res, 200, { root: PLUGIN_ROOT, plugins: publicPlugins(pluginState.plugins) });
+        sendJson(res, 200, {
+          root: PLUGIN_ROOT,
+          plugins: publicPlugins(pluginState.plugins),
+          note: "已安装，但还没启用。确认权限后再打开。",
+        });
       } catch (error) {
         sendJson(res, 400, { error: error instanceof Error ? error.message : "装不上这个插件。" });
       }
@@ -3237,7 +3421,13 @@ const server = http.createServer(async (req, res) => {
         }
         const body = await readBody(req);
         const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        // 启用等于允许它立刻执行入口代码：必须带 confirm，免得一个开关点下去就开始跑。
+        if (body?.enabled === true && body?.confirm !== true) {
+          sendJson(res, 400, { error: "启用插件会立即执行它的入口代码。确认清楚它的权限后，带上 confirm: true 再启用。" });
+          return;
+        }
         manifest.enabled = Boolean(body?.enabled);
+        manifest.enabledAt = body?.enabled ? Date.now() : 0;
         writeJson(manifestPath, manifest);
         await refreshPlugins();
         sendJson(res, 200, { root: PLUGIN_ROOT, plugins: publicPlugins(pluginState.plugins) });
@@ -3260,6 +3450,14 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/sessions") {
       const body = await readBody(req);
+      let workspace;
+      try {
+        workspace = normalizeWorkspace(body.workspace, config.workspace);
+      } catch (error) {
+        sendJson(res, 400, { error: error instanceof Error ? error.message : "工作区不对" });
+        return;
+      }
+      registerWorkspace(workspace);
       const session = {
         id: randomUUID(),
         title:
@@ -3268,13 +3466,13 @@ const server = http.createServer(async (req, res) => {
             : "新会话",
         status: "idle",
         surface: body.surface === "editor" ? "editor" : "agent",
-        workspace: typeof body.workspace === "string" && body.workspace.trim() ? body.workspace.trim() : config.workspace,
+        workspace,
         updatedAt: Date.now(),
         messages: [],
         plan: [],
       };
       sessions.push(session);
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       sendJson(res, 201, publicSession(session));
       return;
     }
@@ -3293,7 +3491,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "DELETE") {
         const index = sessions.indexOf(session);
         sessions.splice(index, 1);
-        writeJson(SESSIONS_PATH, sessions);
+        saveSessions();
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -3303,12 +3501,27 @@ const server = http.createServer(async (req, res) => {
         session.surface = body.surface;
       }
       if (title) session.title = title;
-      if (!title && !body.surface) {
+      if (body.workspace !== undefined) {
+        // 换文件夹：只许换成真实存在的绝对目录，并把它记进「已打开文件夹」。
+        try {
+          const workspace = normalizeWorkspace(body.workspace, config.workspace);
+          registerWorkspace(workspace);
+          session.workspace = workspace;
+          // 记一笔「用户亲手选的」：QQ 会话在启动时默认会回到自己的号目录，
+          // 只有明确改过落点的才保留，不然重启一次又弹回去。
+          const channelDefault = session.channel === "qq" && session.qqUser ? qqAccountWorkspace(session.qqUser) : "";
+          session.workspaceCustom = channelDefault ? !samePath(workspace, channelDefault) : true;
+        } catch (error) {
+          sendJson(res, 400, { error: error instanceof Error ? error.message : "工作区不对" });
+          return;
+        }
+      }
+      if (!title && !body.surface && body.workspace === undefined) {
         sendJson(res, 400, { error: "没有要改的内容" });
         return;
       }
       session.updatedAt = Date.now();
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       sendJson(res, 200, publicSession(session));
       return;
     }
@@ -3338,7 +3551,7 @@ const server = http.createServer(async (req, res) => {
         pushGoalHistory(session.goal, body.status === "done" ? "done" : "active", body.status === "done" ? "标记完成" : "重新打开");
       }
       session.updatedAt = Date.now();
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       sendJson(res, 200, publicSession(session));
       return;
     }
@@ -3361,7 +3574,7 @@ const server = http.createServer(async (req, res) => {
         nudge: false,
         limit: providerProfile(config).contextLimit,
       }).view;
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       sendJson(res, 200, publicSession(session));
       return;
     }
@@ -3419,7 +3632,7 @@ const server = http.createServer(async (req, res) => {
       stamp(next, next.messages[0]);
       next.context = projectMessages(next, systemPrompt(next.workspace || config.workspace), { nudge: false, limit: profile.contextLimit }).view;
       sessions.push(next);
-      writeJson(SESSIONS_PATH, sessions);
+      saveSessions();
       sendJson(res, 201, {
         session: publicSession(next),
         filename: document.filename,
@@ -3556,7 +3769,7 @@ const server = http.createServer(async (req, res) => {
         emit("status", { status: "error" });
         emit("error", { message: text, kind: info.kind });
         emit("done", { session: publicSession(session) });
-        writeJson(SESSIONS_PATH, sessions);
+        saveSessions();
       } finally {
         unwatch();
         res.end();
@@ -3568,6 +3781,7 @@ const server = http.createServer(async (req, res) => {
 
     sendJson(res, 404, { error: "没有这个接口" });
   } catch (error) {
+    if (error instanceof Error) console.error(`[request] ${error.stack || error.message}`);
     if (res.headersSent) {
       res.end();
       return;
@@ -3578,4 +3792,12 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, "127.0.0.1", () => {
   console.log(`runtime http://127.0.0.1:${PORT}`);
+});
+server.on("error", (error) => {
+  if (error?.code === "EADDRINUSE") {
+    console.error(`端口 ${PORT} 已被占用，运行时退出。`);
+  } else {
+    console.error("[server] 启动失败：", error?.stack || error);
+  }
+  process.exit(1);
 });

@@ -42,7 +42,10 @@ export async function createSession(
   return (await response.json()) as Session;
 }
 
-export async function updateSession(id: string, patch: { title?: string; surface?: "agent" | "editor" }) {
+export async function updateSession(
+  id: string,
+  patch: { title?: string; surface?: "agent" | "editor"; workspace?: string },
+) {
   const response = await fetch(`/api/sessions/${id}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },

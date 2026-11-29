@@ -251,7 +251,7 @@
   color: var(--ink);
 }
 .chevron {
-  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 140ms var(--ease-enter);
 }
 .chevron[data-open="true"] {
   transform: rotate(90deg);
@@ -350,6 +350,19 @@
   border-radius: 99px;
   background: var(--accent);
   flex: none;
+}
+/* QQ-Lite 会话的文件夹小标：一眼看出这是 QQ 进来的对话，而不是普通工作区 */
+.chip.workspace[data-qq="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.chip.workspace[data-qq="true"] .chip-dot {
+  animation: qq-pulse 2.4s ease-in-out infinite;
+}
+@keyframes qq-pulse {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .stats {
@@ -678,7 +691,7 @@
   padding: 24px;
   background: color-mix(in srgb, var(--ink) 22%, transparent);
   backdrop-filter: blur(3px);
-  animation: rise 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: rise 160ms var(--ease-enter);
 }
 .ws-pop {
   width: min(560px, 100%);
@@ -1182,7 +1195,7 @@
 /* 工作区分组可以收起 */
 .ws-head .chev {
   flex: 0 0 auto;
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 180ms var(--ease-enter);
   color: var(--muted);
 }
 

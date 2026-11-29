@@ -1,0 +1,26 @@
+RUN-LITE
+Copyright 2026 run666888
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full license text.
+
+Third-party components and their licenses:
+
+- Electron — MIT License (https://github.com/electron/electron)
+- React — MIT License (https://github.com/facebook/react)
+- Vite — MIT License (https://github.com/vitejs/vite)
+- CodeMirror 6 — MIT License (https://github.com/codemirror/dev)
+- KaTeX — MIT License (https://github.com/KaTeX/KaTeX)
+- markdown-it — MIT License (https://github.com/markdown-it/markdown-it)
+- billion-context (vendored under vendor/billion-context) — MIT License
+  (https://github.com/ranxianglei/billion-context)
+- Anthropic Sans / Anthropic Serif / Anthropic Mono webfonts
+  (shell/public/fonts, shell/src/fonts) — © Anthropic, PBC.
+  These font files are bundled for local rendering only; they are not
+  covered by the Apache-2.0 license of this project.
+- Inter, JetBrains Mono, Noto Serif (shell/src/fonts) — SIL Open Font
+  License 1.1 (see shell/src/fonts/OFL.txt)
+- Noto Sans SC — SIL Open Font License 1.1 (system font fallback)
+
+If you redistribute this project, keep this NOTICE file and the LICENSE
+file together with it, as required by Section 4(d) of the Apache License.

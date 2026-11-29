@@ -8,19 +8,37 @@ function text(value, max = 200) {
   return String(value ?? "").trim().slice(0, max);
 }
 
-function cleanTool(raw) {
+// 插件能声明的能力：读文件、写文件、跑命令、联网、读环境变量。
+export const PLUGIN_PERMISSIONS = ["fs:read", "fs:write", "shell", "network", "env"];
+// 这几项一旦声明，插件就不能再自称「只读」。
+const RISKY = new Set(["fs:write", "shell", "env", "network"]);
+
+function permissionList(raw) {
+  const list = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
+  const out = [];
+  for (const item of list.slice(0, 10)) {
+    const name = text(item, 20).toLowerCase();
+    if (PLUGIN_PERMISSIONS.includes(name) && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+function cleanTool(raw, fallbackPermissions = []) {
   const id = text(raw?.id, 40);
   if (!ID_PATTERN.test(id)) throw new Error(`工具 id 不合法：${id || "空"}`);
   const name = text(raw?.name, 20) || id;
   const description = text(raw?.description, 600) || name;
   const parameters = raw?.parameters && typeof raw.parameters === "object" ? raw.parameters : { type: "object", properties: {} };
+  const permissions = permissionList(raw?.permissions ?? fallbackPermissions);
+  // 未知或没填的 risk 一律当写操作；声明了 shell/写盘等能力却写 read 的，也按写操作处理。
+  const risky = permissions.filter((item) => RISKY.has(item));
+  const risk = raw?.risk === "read" && risky.length === 0 ? "read" : "write";
   return {
     id,
     name,
     description,
-    // 未知或没填的 risk 一律当写操作：宁可多问一句，也不能让插件自称只读。
-    risk: raw?.risk === "read" ? "read" : "write",
-    parameters,
+    risk,
+    permissions,
     planLabel: text(raw?.planLabel, 12) || name,
     preview(args) {
       const body = JSON.stringify(args ?? {});
@@ -62,12 +80,14 @@ export async function loadPlugins(root) {
       continue;
     }
     const id = text(manifest.id, 40) || entry.name;
+    const declared = permissionList(manifest.permissions);
     const base = {
       id,
       name: text(manifest.name, 30) || id,
       version: text(manifest.version, 20) || "0.0.0",
       description: text(manifest.description, 400),
       enabled: manifest.enabled !== false,
+      permissions: declared,
       dir,
       error: "",
       tools: [],
@@ -91,7 +111,7 @@ export async function loadPlugins(root) {
       if (!rawTools.length) throw new Error("plugin.json 里没有 tools");
       const handlers = module.tools && typeof module.tools === "object" ? module.tools : module;
       for (const raw of rawTools) {
-        const tool = cleanTool(raw);
+        const tool = cleanTool(raw, declared);
         const handler = handlers[tool.id] ?? handlers.default?.[tool.id];
         if (typeof handler !== "function") throw new Error(`入口没有导出工具 ${tool.id} 的执行函数`);
         tool.run = (args, pluginConfig, signal, host) => handler(args ?? {}, { config: pluginConfig, signal, host, dir, root, workspace: pluginConfig?.workspace });
@@ -126,6 +146,7 @@ export function publicPlugins(plugins) {
     version: plugin.version,
     description: plugin.description,
     enabled: plugin.enabled,
+    permissions: plugin.permissions ?? [],
     error: plugin.error,
     dir: plugin.dir,
     tools: plugin.tools.map((tool) => ({ id: tool.id, name: tool.name, risk: tool.risk })),

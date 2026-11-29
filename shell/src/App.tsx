@@ -158,28 +158,54 @@ function isQqWorkspace(target: string, root: string) {
   return here === base || here.startsWith(`${base}/`);
 }
 
+// Windows 路径大小写、斜杠方向都不敏感：分组/比较时先归一，展示仍用原样。
+function pathKey(value: string) {
+  return String(value ?? "").trim().replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
+}
+
+function samePath(a: string, b: string) {
+  const one = pathKey(a);
+  return one !== "" && one === pathKey(b);
+}
+
 function groupSessions(list: Session[], qqRoot = "") {
-  const buckets = new Map<string, Session[]>();
+  // 按「通道」分栏：QQ 会话不管落在哪个工作区（owner 直接用主目录），都单独归到 QQ-Lite 一栏。
+  // 普通会话按归一化后的路径做桶键：D:\curfirst 与 d:/curfirst 是同一个文件夹，不能被拆成两栏。
+  const buckets = new Map<
+    string,
+    { workspace: string; qq: boolean; missing: boolean; name: string; items: Session[] }
+  >();
   for (const session of list) {
-    const key = (session.workspace || "").trim();
+    const workspace = (session.workspace || "").trim();
+    // 只有 QQ 通道的会话才进 QQ-Lite；本地会话即使被放进 QQ 目录也不改归栏。
+    const qq = session.channel === "qq" || (!session.channel && isQqWorkspace(workspace, qqRoot));
+    const key = qq ? `qq:${session.qqUser || ""}` : pathKey(workspace) || "未关联";
     const bucket = buckets.get(key);
-    if (bucket) bucket.push(session);
-    else buckets.set(key, [session]);
+    if (bucket) {
+      bucket.items.push(session);
+      if (!session.workspaceMissing) bucket.missing = false;
+      continue;
+    }
+    buckets.set(key, {
+      workspace,
+      qq,
+      missing: Boolean(session.workspaceMissing),
+      name: qq ? session.qqUser || "QQ" : workspace ? folderName(workspace) : "未关联",
+      items: [session],
+    });
   }
   const groups = [...buckets.entries()]
-    .map(([workspace, items]) => {
-      const qq = isQqWorkspace(workspace, qqRoot);
-      const name = workspace ? folderName(workspace) : "未关联";
-      return {
-        workspace,
-        qq,
-        label: name,
-        items: items.slice().sort((a, b) => b.updatedAt - a.updatedAt),
-        latest: Math.max(...items.map((session) => session.updatedAt)),
-      };
-    })
+    .map(([key, bucket]) => ({
+      key,
+      workspace: bucket.workspace,
+      qq: bucket.qq,
+      missing: bucket.missing,
+      label: bucket.name,
+      items: bucket.items.slice().sort((a, b) => b.updatedAt - a.updatedAt),
+      latest: Math.max(...bucket.items.map((session) => session.updatedAt)),
+    }))
     .sort((a, b) => b.latest - a.latest);
-  // QQ 通道统一叫 QQ-Lite；一个号一个工作区，多了才在后面缀上号免得两行同名。
+  // QQ 通道统一叫 QQ-Lite；一个号一栏，多了才在后面缀上号免得两行同名。
   const qqCount = groups.filter((group) => group.qq).length;
   return groups.map((group) =>
     group.qq ? { ...group, label: qqCount > 1 ? `QQ-Lite · ${group.label}` : "QQ-Lite" } : group,
@@ -287,6 +313,7 @@ export function App() {
   const [treeKey, setTreeKey] = useState(0);
   const [picker, setPicker] = useState(false);
   const [pickerAdd, setPickerAdd] = useState(false);
+  const [pickerMove, setPickerMove] = useState<Session | null>(null);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
@@ -372,6 +399,9 @@ export function App() {
 
   useEffect(() => {
     localStorage.setItem("arca-ui-scale", String(uiScale));
+    // 窗口整体缩放之外，正文再跟着字号走一小步：只靠 zoom，正文和侧栏一起缩，
+    // 长文偏偏还是显得小；这里给正文单独一个系数，特大时再抬一点。
+    document.documentElement.style.setProperty("--reader-scale", String(1 + (uiScale - 1) * 0.6));
     const bridge = (globalThis as { desktop?: { setZoom?: (factor: number) => void } }).desktop;
     bridge?.setZoom?.(1.4 * uiScale);
   }, [uiScale]);
@@ -900,6 +930,18 @@ export function App() {
     });
   }
 
+  async function moveSession(session: Session, workspace: string) {
+    setCtxMenu(null);
+    try {
+      const moved = await updateSession(session.id, { workspace });
+      setSessions((list) => list.map((item) => (item.id === moved.id ? moved : item)));
+      setTreeKey((value) => value + 1);
+      setSendError("");
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "没有移到这个文件夹");
+    }
+  }
+
   async function transferToEditor(session: Session) {
     setCtxMenu(null);
     try {
@@ -953,7 +995,7 @@ export function App() {
     }
     const surface = layout === "editor" ? "editor" : "agent";
     const inWorkspace = sessions
-      .filter((item) => (item.surface ?? "agent") === surface && (item.workspace || "").trim() === path)
+      .filter((item) => (item.surface ?? "agent") === surface && samePath(item.workspace || "", path))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     if (!options.fresh && inWorkspace.length > 0) {
       const target = inWorkspace[0];
@@ -1888,10 +1930,23 @@ export function App() {
         )}
         {config && (
           <div className="bar-right">
-            <button className="chip workspace" type="button" title={`${config.workspace}\n点一下换工作区`} onClick={() => setPicker(true)}>
-              <span className="chip-dot" aria-hidden />
-              {shortName(config.workspace)}
-            </button>
+            {active?.channel === "qq" ? (
+              <button
+                className="chip workspace"
+                type="button"
+                data-qq="true"
+                title={`QQ-Lite · ${active.qqUser ? `号 ${active.qqUser}` : "QQ"}\n这个对话的文件放在 ${active.workspace || config.workspace}\n点一下，给这个对话单独换个文件夹`}
+                onClick={() => setPickerMove(active)}
+              >
+                <span className="chip-dot" aria-hidden />
+                QQ-Lite
+              </button>
+            ) : (
+              <button className="chip workspace" type="button" title={`${config.workspace}\n点一下换工作区`} onClick={() => setPicker(true)}>
+                <span className="chip-dot" aria-hidden />
+                {shortName(config.workspace)}
+              </button>
+            )}
           </div>
         )}
         <button
@@ -2124,16 +2179,16 @@ export function App() {
             </label>
             <div className="session-scroll mini">
               {groupSessions(filtered, config?.qq?.workspace ?? "").map((group) => (
-                <section className="ws-group" key={group.workspace || "none"}>
+                <section className="ws-group" key={group.key}>
                   <div className="ws-head-row">
                   <button
                     type="button"
                     className="ws-head"
-                    data-current={group.workspace === config?.workspace ? "true" : "false"}
-                    data-open={folded.has(group.workspace) ? "false" : "true"}
-                    aria-expanded={!folded.has(group.workspace)}
-                    title={group.workspace || "未关联工作区"}
-                    onClick={() => toggleFold(group.workspace)}
+                    data-current={!group.qq && samePath(group.workspace, config?.workspace ?? "") ? "true" : "false"}
+                    data-open={folded.has(group.key) ? "false" : "true"}
+                    aria-expanded={!folded.has(group.key)}
+                    title={`${group.workspace || "未关联工作区"}${group.missing ? "（这个文件夹已经不在了）" : ""}`}
+                    onClick={() => toggleFold(group.key)}
                   >
                     {group.qq ? (
                       <QqMark />
@@ -2145,20 +2200,22 @@ export function App() {
                       <path d="M3 1.5L6.5 5L3 8.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
                   </button>
-                  <button
-                    className="ws-add"
-                    type="button"
-                    title={`在 ${group.label} 新建会话`}
-                    aria-label={`在 ${group.label} 新建会话`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void openWorkspace(group.workspace, { fresh: true });
-                    }}
-                  >
-                    ＋
-                  </button>
+                  {!group.qq && (
+                    <button
+                      className="ws-add"
+                      type="button"
+                      title={`在 ${group.label} 新建会话`}
+                      aria-label={`在 ${group.label} 新建会话`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void openWorkspace(group.workspace, { fresh: true });
+                      }}
+                    >
+                      ＋
+                    </button>
+                  )}
                   </div>
-                  {!folded.has(group.workspace) && group.items.map((session) => (
+                  {!folded.has(group.key) && group.items.map((session) => (
                     <div
                       key={session.id}
                       className="session"
@@ -2549,6 +2606,23 @@ export function App() {
             <button type="button" onClick={() => void transferToEditor(ctxMenu.session)}>
               转到编辑器
             </button>
+            {config && (config.workspaces ?? []).filter((root) => !samePath(root, ctxMenu.session.workspace)).length > 0 && (
+              <div className="session-menu-folder">
+                <em>移动到文件夹</em>
+                {(config.workspaces ?? [])
+                  .filter((root) => !samePath(root, ctxMenu.session.workspace))
+                  .map((root) => (
+                    <button
+                      key={root}
+                      type="button"
+                      title={root}
+                      onClick={() => void moveSession(ctxMenu.session, root)}
+                    >
+                      {folderName(root)}
+                    </button>
+                  ))}
+              </div>
+            )}
           </div>
         </>
       )}
@@ -2564,6 +2638,21 @@ export function App() {
             setPicker(false);
             if (!pickerAdd) void openWorkspace(next.workspace, { saved: true });
           }}
+        />
+      )}
+
+      {pickerMove && config && (
+        <WorkspacePicker
+          config={config}
+          mode="move"
+          startAt={pickerMove.workspace}
+          onMove={async (destination) => {
+            const moved = await updateSession(pickerMove.id, { workspace: destination });
+            setSessions((list) => list.map((item) => (item.id === moved.id ? moved : item)));
+            setTreeKey((value) => value + 1);
+          }}
+          onClose={() => setPickerMove(null)}
+          onChanged={() => undefined}
         />
       )}
 

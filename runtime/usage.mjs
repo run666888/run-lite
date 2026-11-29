@@ -75,7 +75,8 @@ function sessionTokens(session) {
     const counted = messageTokens(message);
     if (message.role === "user") total.input += counted.total;
     else {
-      total.output += counted.content + counted.tools;
+      total.output += counted.content;
+      total.input += counted.tools;
       total.thinking += counted.thinking;
     }
   }
@@ -162,14 +163,17 @@ export class UsageStore {
       const counted = messageTokens(message);
       if (message.role === "user") entry.input += counted.total;
       else {
-        entry.output += counted.content + counted.tools;
+        // 模型真正写出来的只有正文和思考；工具结果是喂回去的上下文，算输入。
+        entry.output += counted.content;
         entry.thinking += counted.thinking;
+        entry.input += counted.tools;
       }
     }
-    const agents = (session.subagents || []).filter((agent) => agent.tokens && !agent.recorded);
+    const agents = (session.subagents || []).filter((agent) => !agent.recorded && (agent.tokens || agent.promptTokens));
     for (const agent of agents) {
       agent.recorded = true;
-      entry.output += agent.tokens;
+      entry.output += Number(agent.tokens) || 0;
+      entry.input += Number(agent.promptTokens) || 0;
     }
     entry.turns += 1;
     if (entry.input + entry.output + entry.thinking <= 0) return;
@@ -193,7 +197,8 @@ export class UsageStore {
   // 只把子智能体的 token 记在它自己身上，等这一轮收尾时随 record() 一起入账，避免重复。
   noteAgent(_session, agent) {
     if (!agent) return;
-    agent.tokens = agentTokens(agent);
+    // 子智能体自己（或在本地意图直达时）没有真实用量就别按字数硬估，那会把账吹大。
+    if (!Number(agent.tokens)) agent.tokens = agent.local ? 0 : agentTokens(agent);
     agent.recorded = false;
   }
 

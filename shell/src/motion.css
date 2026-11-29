@@ -1,0 +1,189 @@
+/* ============ 苹果式动效层 ============ */
+/* 依据 apple-ui-design 技能（Apple HIG — Motion）：
+   进入用 Ease Out，整体转场用 Ease In Out，退出用 Ease In；
+   时长 120 / 160 / 220 / 320 ms 四级；
+   按钮按下 100% → 97% → 100%，120ms 轻微弹簧；
+   每个动效都要回答：用户做了 X，动效表现 Y，帮助理解 Z。 */
+
+:root {
+  /* 曲线 */
+  --ease-enter: cubic-bezier(0.2, 0.8, 0.2, 1); /* 进入：快出慢停 */
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1); /* 整体转场 */
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1); /* 退出：比进入快 */
+  --ease-spring: cubic-bezier(0.34, 1.42, 0.64, 1); /* 轻微回弹，稳定结束 */
+
+  /* 时长 */
+  --dur-tap: 120ms; /* 按钮反馈 */
+  --dur-fast: 160ms; /* 小控件、行卡片 */
+  --dur-panel: 220ms; /* 弹层、菜单、抽屉 */
+  --dur-page: 320ms; /* 页面、工作台整体转场 */
+  --dur-exit: 200ms; /* 退场 */
+  --stagger: 40ms; /* 列表错峰，一次只有一个视觉主角 */
+
+  /* 圆角分级（供后续统一，暂不改动现有视觉） */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+}
+
+/* ---------- 关键帧 ---------- */
+
+/* 弹层入场：淡入 + 上移 8px + 98% → 100% */
+@keyframes apple-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* 遮罩只淡入，不缩放，避免整屏跟着“抖一下” */
+@keyframes apple-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 行入场：只挪 4px，位移小、结束稳 */
+@keyframes apple-row {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* 按下：100 → 97 → 100；用独立 scale 属性，不覆盖各按钮自己的 transform */
+@keyframes apple-press {
+  0% {
+    scale: 1;
+  }
+  55% {
+    scale: 0.97;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+/* ---------- 弹层：遮罩淡入 160ms，内容 220ms 上浮 ---------- */
+.modal-backdrop {
+  animation: apple-fade var(--dur-fast) var(--ease-standard);
+}
+
+.icons-editor,
+.quick-open,
+.model-pop,
+.stats-pop,
+.question-card {
+  animation: apple-pop var(--dur-panel) var(--ease-enter);
+}
+
+/* 弹层里的选项依次出现，主选项先到，错峰 40ms */
+.question-option {
+  animation: apple-row var(--dur-fast) var(--ease-enter) both;
+}
+.question-option:nth-child(1) { animation-delay: 0ms; }
+.question-option:nth-child(2) { animation-delay: calc(1 * var(--stagger)); }
+.question-option:nth-child(3) { animation-delay: calc(2 * var(--stagger)); }
+.question-option:nth-child(4) { animation-delay: calc(3 * var(--stagger)); }
+.question-option:nth-child(5) { animation-delay: calc(4 * var(--stagger)); }
+.question-option:nth-child(n + 6) { animation-delay: calc(5 * var(--stagger)); }
+
+/* ---------- 列表与卡片：新行 160ms 淡入上浮 4px ---------- */
+.todos > li,
+.agent-card,
+.usage-card,
+.message:last-child {
+  animation: apple-row var(--dur-fast) var(--ease-enter);
+}
+
+/* 待办逐条到位，最多错峰 5 档 */
+.todos > li:nth-child(2) { animation-delay: calc(1 * var(--stagger)); }
+.todos > li:nth-child(3) { animation-delay: calc(2 * var(--stagger)); }
+.todos > li:nth-child(4) { animation-delay: calc(3 * var(--stagger)); }
+.todos > li:nth-child(n + 5) { animation-delay: calc(4 * var(--stagger)); }
+
+/* 工具卡与批准卡：跟随当前行入场，替换原先 240ms 的 rise */
+.message:not(.settled) .tool,
+.message:not(.settled) .approval {
+  animation: apple-row var(--dur-fast) var(--ease-enter);
+}
+
+/* 展开的内容：工具详情、上下文块、子智能体详情，挂载即淡入 4px */
+.tool-detail,
+.block-body,
+.agent-detail {
+  animation: apple-row var(--dur-fast) var(--ease-enter);
+}
+
+/* ---------- 按下反馈：100 → 97 → 100，120ms ---------- */
+.primary:not(:disabled):active,
+.ghost:not(:disabled):active,
+.send:not(:disabled):active,
+.chip:active,
+.tool-toggle:not(:disabled):active,
+.tool-open:active,
+.dock-tabs button:active,
+.modes button:active,
+.seg button:active,
+.quick-icon:active,
+.quick-hits button:active,
+.question-option:active,
+.question-actions button:active,
+.editor-row:active,
+.mp-model:active,
+.mp-depth button:active,
+.code-tab-name:active,
+.code-tab-x:active,
+.session:active,
+.skill-row:active {
+  animation: apple-press var(--dur-tap) var(--ease-spring);
+}
+
+/* 发送键原本 0.92 的按压缩放交给统一配方，避免叠加成 0.89 */
+.send:not(:disabled):active {
+  transform: none;
+}
+
+/* 分段控件与页签指示块：跟手滑过去，轻微弹簧，不来回弹 */
+.mode-glider,
+.tab-glider {
+  transition:
+    transform var(--dur-panel) var(--ease-spring),
+    opacity var(--dur-fast) var(--ease-standard);
+}
+
+/* ---------- 工作台开合属于整体转场：280ms Ease In Out ---------- */
+.work {
+  transition: grid-template-columns 280ms var(--ease-standard);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--dur-page);
+  animation-timing-function: var(--ease-standard);
+}
+
+/* ---------- 关闭动画后状态仍然清楚 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

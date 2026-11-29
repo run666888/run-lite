@@ -1333,7 +1333,7 @@ function QqPane({ config, onChange }: { config: Config; onChange: (next: Config)
       <label className="field">
         管理员号（owner）
         <input value={owners} placeholder="12345678" onChange={(event) => setOwners(event.target.value)} spellCheck={false} />
-        <small>这些号免审批、直接用主工作区，还能在 QQ 里发 /help 查看管理员命令（换模型、换驱动、切引擎、改白名单、调别人的角色）。</small>
+        <small>这些号免审批，还能在 QQ 里发 /help 查看管理员命令（换模型、换驱动、切引擎、改白名单、调别人的角色）。文件默认也落在自己的号目录，需要主目录时在对话里点右下角「QQ-Lite」换过去。</small>
       </label>
 
       <label className="field">
@@ -1344,7 +1344,7 @@ function QqPane({ config, onChange }: { config: Config; onChange: (next: Config)
           onChange={(event) => setWorkspace(event.target.value)}
           spellCheck={false}
         />
-        <small>每个普通 QQ 号在这里各占一个子文件夹（例如 D:\RUN-LITE-QQ\12345678）；管理员号例外，直接用主工作区。留空就跟当前工作区一样；保存时目录会自动建出来。</small>
+        <small>每个 QQ 号在这里各占一个子文件夹（例如 D:\RUN-LITE-QQ\12345678），QQ 对话默认就落在这里；留空时落到 data\qq 下，保存时目录会自动建出来。</small>
       </label>
 
       <div className="row">
