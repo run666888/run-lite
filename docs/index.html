@@ -9,7 +9,17 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet" />
+<link rel="preload" href="fonts/gloria-hallelujah.woff2" as="font" type="font/woff2" crossorigin />
 <style>
+  /* 字标用的手写体：随站内文件走，手机上不依赖系统字体。
+     只声明 400–700 一档，避免浏览器把 700 再合成一次加粗。 */
+  @font-face {
+    font-family: "RUN Script";
+    src: url("fonts/gloria-hallelujah.woff2") format("woff2");
+    font-weight: 400 700;
+    font-style: normal;
+    font-display: swap;
+  }
   :root {
     --ink: #1d1d1f;
     --gray: #6e6e73;
@@ -21,7 +31,7 @@
     --paper: #fbfbfd;
     --sans: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", Inter, "Noto Sans SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
     --mono: "SF Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-    --script: "Segoe Script", "Ink Free", "Brush Script MT", "Lucida Handwriting", cursive;
+    --script: "RUN Script", "Segoe Script", "Ink Free", "Brush Script MT", "Lucida Handwriting", cursive;
     --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
     --nav: 52px;
   }
@@ -393,7 +403,8 @@
     .band { padding: 80px 22px; }
     .tile { min-height: 280px; padding: 32px 24px; border-radius: 22px; }
     .points { gap: 28px; margin-top: 40px; }
-    .hero-mark { font-size: 64px; }
+    .hero-mark { font-size: clamp(36px, 12.4vw, 64px); padding-right: 6px; }
+    .nav .wordmark { font-size: 20px; }
     .col p { min-height: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
