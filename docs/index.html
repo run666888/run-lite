@@ -3,154 +3,657 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#fbfbfd" />
 <title>RUN-LITE · 本地 AI Agent</title>
-<meta name="description" content="RUN-LITE 是一个跑在自己电脑上的 AI Agent：读写文件、跑命令、看网页，把对话、工具和工作区收在同一个窗口里，还能接 QQ。" />
+<meta name="description" content="RUN-LITE 是跑在自己电脑上的 AI Agent。读写文件、跑命令、查网页，对话、工具和工作区在同一个窗口里，也能从 QQ 接着聊。" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --bg: #f6f5f1;
-    --panel: #ffffff;
-    --ink: #1d1c1a;
-    --muted: #6d6a63;
-    --line: #e4e1da;
-    --accent: #c96442;
-    --code: #2b2a27;
-    --mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
-    --sans: "Anthropic Sans", Inter, "Noto Sans SC", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --serif: "Anthropic Serif", "Noto Serif", "Noto Serif SC", Georgia, serif;
+    --ink: #1d1d1f;
+    --gray: #6e6e73;
+    --line: #d2d2d7;
+    --blue: #0066cc;
+    --btn: #0071e3;
+    --btn-hover: #0077ed;
+    --wash: #f5f5f7;
+    --paper: #fbfbfd;
+    --sans: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", Inter, "Noto Sans SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+    --mono: "SF Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    --script: "Segoe Script", "Ink Free", "Brush Script MT", "Lucida Handwriting", cursive;
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --nav: 52px;
   }
   * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
   body {
     margin: 0;
-    background: var(--bg);
+    background: #fff;
     color: var(--ink);
-    font: 16px/1.75 var(--sans);
+    font: 400 17px/1.53 var(--sans);
+    font-synthesis: none;
     -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
-  a { color: var(--accent); text-decoration: none; }
+  a { color: var(--blue); text-decoration: none; }
   a:hover { text-decoration: underline; }
-  .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
-  header {
-    padding: 76px 0 52px;
-    border-bottom: 1px solid var(--line);
-    background:
-      radial-gradient(900px 300px at 15% -10%, rgba(201, 100, 66, .12), transparent 60%),
-      radial-gradient(700px 260px at 90% 0%, rgba(90, 130, 200, .10), transparent 60%);
+  :focus-visible { outline: 2px solid var(--btn); outline-offset: 3px; }
+  h1, h2, h3, .tag, .sub, .tile p, .col p, .spec p { text-wrap: pretty; }
+  section, header { scroll-margin-top: var(--nav); }
+
+  .nav {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: var(--nav);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 max(22px, calc((100% - 1020px) / 2));
+    background: rgba(251, 251, 253, .94);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid transparent;
   }
-  .mark { font: 600 15px/1 var(--mono); letter-spacing: .22em; color: var(--accent); }
-  h1 { font: 600 clamp(38px, 7vw, 62px)/1.08 var(--serif); margin: 18px 0 14px; letter-spacing: -.01em; }
-  .lede { font-size: 18px; color: var(--muted); max-width: 620px; margin: 0; }
-  .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
-  .btn {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 11px 20px; border-radius: 11px; font-weight: 600; font-size: 15px;
-    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-    box-shadow: 0 1px 0 rgba(0,0,0,.03);
+  .nav.is-stuck { border-bottom-color: rgba(0, 0, 0, .08); }
+  .wordmark {
+    display: inline-flex;
+    align-items: baseline;
+    font-family: var(--script);
+    font-weight: 700;
+    font-size: 22px;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    padding-right: 6px;
+    text-decoration: none;
+    background: linear-gradient(100deg, #5b8def 0%, #8b5cf6 28%, #e45fa0 56%, #f2a35e 78%, #7bd88f 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
   }
-  .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
-  .btn:hover { text-decoration: none; transform: translateY(-1px); }
-  main { padding: 56px 0 20px; }
-  h2 { font: 600 15px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 0 0 22px; }
-  section { margin-bottom: 54px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
-  .card {
-    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 20px 18px;
+  .wordmark span { color: transparent; -webkit-text-fill-color: transparent; }
+  .wordmark .wm-dash { margin: 0 1px; opacity: 0.75; }
+  .wordmark:hover { text-decoration: none; }
+  .nav-links { display: flex; gap: 28px; }
+  .nav-links a, .nav-end {
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: -.01em;
+    opacity: .8;
+    text-decoration: none;
   }
-  .card h3 { font-size: 16px; margin: 0 0 8px; }
-  .card p { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.7; }
-  pre {
-    background: var(--code); color: #efeae2; padding: 16px 18px; border-radius: 12px;
-    font: 13.5px/1.7 var(--mono); overflow: auto; margin: 0;
+  .nav-links a:hover, .nav-end:hover { opacity: 1; text-decoration: none; }
+
+  .hero { padding: 62px 22px 8px; text-align: center; background: var(--paper); }
+  .hero-mark { font-size: clamp(64px, 9vw, 92px); padding-right: 10px; }
+  .tag {
+    margin: 8px 0 0;
+    font-size: clamp(21px, 2.4vw, 28px);
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1.14;
   }
-  pre .c { color: #9c978d; }
-  .steps li { margin-bottom: 10px; }
-  footer { border-top: 1px solid var(--line); padding: 28px 0 64px; color: var(--muted); font-size: 14px; }
-  footer a { color: var(--muted); }
-  .pill { display: inline-block; font: 12px/1 var(--mono); padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); margin-right: 6px; }
+  .lede {
+    max-width: 640px;
+    margin: 14px auto 0;
+    color: var(--gray);
+    font-size: 19px;
+    font-weight: 400;
+    line-height: 1.47;
+  }
+  .hero-links {
+    display: flex;
+    justify-content: center;
+    gap: 32px;
+    margin: 18px 0 0;
+    font-size: 19px;
+    line-height: 1.2;
+  }
+  .hero-links a { text-decoration: none; }
+  .hero-links a:hover { text-decoration: underline; }
+  .chev { display: inline-block; transition: transform 180ms var(--ease); }
+  a:hover .chev { transform: translateX(2px); }
+
+  .stage { max-width: 980px; margin: 48px auto 0; }
+  .stage-motion { transform-origin: center top; will-change: transform; }
+  .window {
+    border: 1px solid rgba(0, 0, 0, .08);
+    border-radius: 22px;
+    overflow: hidden;
+    background: #fff;
+    box-shadow: 0 50px 90px rgba(0, 0, 0, .08), 0 2px 10px rgba(0, 0, 0, .04);
+    text-align: left;
+    font-size: 13px;
+    line-height: 1.4;
+  }
+  .titlebar {
+    height: 40px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0 16px;
+    background: #f6f6f6;
+    border-bottom: 1px solid #e6e6e8;
+  }
+  .lights { display: flex; gap: 7px; }
+  .lights i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .titlebar .mini {
+    justify-self: center;
+    font-family: var(--script);
+    font-size: 18px;
+    font-weight: 700;
+    background: linear-gradient(100deg, #5b8def, #e45fa0 55%, #7bd88f);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+  }
+  .panes { display: grid; grid-template-columns: 196px 1fr 210px; min-height: 340px; }
+  .side, .rail { background: #f5f5f7; padding: 16px 12px; }
+  .rail { border-left: 1px solid #ececef; }
+  .side { border-right: 1px solid #ececef; }
+  .k { margin: 0 8px 8px; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--gray); }
+  .row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; color: #3a3a3c; }
+  .row.on { background: #e8e8ed; color: var(--ink); font-weight: 500; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #34c759; flex: none; }
+  .chat { padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+  .bubble { align-self: flex-end; max-width: 78%; padding: 8px 12px; border-radius: 16px; background: #e9e9eb; font-size: 14px; }
+  .reply { margin: 0; font-size: 14px; line-height: 1.5; }
+  .tool { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--gray); }
+  .tool s { width: 14px; height: 14px; border-radius: 50%; background: #34c759; color: #fff; text-decoration: none; display: grid; place-items: center; font-size: 9px; }
+  .meter { height: 6px; border-radius: 99px; background: #e6e6ea; overflow: hidden; margin: 8px; }
+  .meter span { display: block; width: 42%; height: 100%; background: #1d1d1f; }
+  .file { margin: 6px 8px; padding: 8px 10px; border-radius: 10px; background: #fff; border: 1px solid #ececef; font-size: 12px; }
+  .file small { display: block; color: var(--gray); font-weight: 400; }
+
+  .band { padding: 140px 24px; text-align: center; }
+  .band h2 {
+    margin: 0 auto;
+    max-width: 920px;
+    font-size: clamp(44px, 6vw, 64px);
+    font-weight: 600;
+    letter-spacing: -.028em;
+    line-height: 1.05;
+  }
+  .band .sub {
+    margin: 18px auto 0;
+    max-width: 720px;
+    font-size: 21px;
+    font-weight: 400;
+    line-height: 1.45;
+    color: var(--gray);
+    text-wrap: balance;
+  }
+  .band.dark { background: #000; color: #f5f5f7; }
+  .band.dark .sub { color: #a1a1a6; }
+  .band.wash { background: var(--wash); }
+  .points {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 64px;
+    max-width: 1040px;
+    margin: 72px auto 0;
+    text-align: left;
+  }
+  .points h3 { margin: 0 0 10px; font-size: 21px; font-weight: 600; letter-spacing: -.02em; }
+  .points p { margin: 0; color: var(--gray); font-size: 17px; line-height: 1.47; }
+  .band.dark .points p { color: #a1a1a6; }
+  .blocks {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    width: min(520px, 88%);
+    height: 72px;
+    margin: 56px auto 0;
+    padding: 10px;
+    border-radius: 20px;
+    background: #141414;
+  }
+  .blocks i {
+    flex: 1;
+    width: auto;
+    height: auto;
+    border-radius: 12px;
+    background: #3a3a3c;
+    display: block;
+    transition: flex 780ms var(--ease), opacity 780ms var(--ease);
+  }
+  .blocks i:last-child { background: #f5f5f7; }
+  .band.in .blocks i:nth-child(1),
+  .band.in .blocks i:nth-child(2) { flex: 0.22; opacity: .4; }
+  .band.in .blocks i:last-child { flex: 1.8; }
+  .sync {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 16px;
+    max-width: 520px;
+    margin: 48px auto 0;
+    color: var(--gray);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: .04em;
+  }
+  .sync-track {
+    position: relative;
+    height: 28px;
+    border-radius: 999px;
+    background: var(--wash);
+    overflow: hidden;
+    container-type: inline-size;
+  }
+  .sync-track i {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    height: 20px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: #1d1d1f;
+    color: #fff;
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0;
+    line-height: 20px;
+    animation: shuttle 4.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  @keyframes shuttle {
+    0%, 16% { transform: translateX(0); }
+    42%, 62% { transform: translateX(calc(100cqi - 100% - 12px)); }
+    86%, 100% { transform: translateX(0); }
+  }
+
+  .tiles {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 12px;
+    background: #fff;
+  }
+  .tile {
+    min-height: 500px;
+    padding: 48px 44px 46px;
+    border-radius: 28px;
+    background: var(--wash);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  .tile.ink { background: #000; color: #f5f5f7; }
+  .tile h3 { margin: 0; font-size: clamp(32px, 3.4vw, 48px); font-weight: 600; letter-spacing: -.028em; line-height: 1.07; }
+  .tile p { margin: 14px 0 0; font-size: 17px; line-height: 1.47; color: var(--gray); max-width: 420px; }
+  .tile.ink p { color: #a1a1a6; }
+
+  .specs { background: #fff; padding: 120px 22px 128px; }
+  .specs h2 {
+    margin: 0 auto 8px;
+    max-width: 860px;
+    text-align: center;
+    font-size: clamp(32px, 4vw, 48px);
+    font-weight: 600;
+    letter-spacing: -.022em;
+  }
+  .sheet { max-width: 860px; margin: 36px auto 0; }
+  .spec {
+    display: grid;
+    grid-template-columns: 160px 1fr;
+    gap: 24px;
+    padding: 28px 0;
+    border-top: 1px solid var(--line);
+  }
+  .spec:last-child { border-bottom: 1px solid var(--line); }
+  .spec h3 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .spec p { margin: 0; color: var(--gray); font-size: 17px; line-height: 1.47; }
+
+  .download { background: var(--wash); padding: 96px 22px 28px; text-align: center; }
+  .download h2 { margin: 0; font-size: clamp(40px, 5vw, 56px); font-weight: 600; letter-spacing: -.022em; line-height: 1.08; }
+  .download .sub { margin: 14px auto 0; max-width: 640px; font-size: 21px; color: var(--gray); line-height: 1.4; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 860px; margin: 40px auto 0; text-align: left; }
+  .col { background: #fff; border-radius: 22px; padding: 36px 32px 32px; }
+  .col h3 { margin: 0 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
+  .col p { margin: 0; color: var(--gray); font-size: 17px; line-height: 1.47; min-height: 96px; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 20px;
+    padding: 11px 22px;
+    border-radius: 980px;
+    background: var(--btn);
+    color: #fff;
+    font-size: 17px;
+    line-height: 1.2;
+    text-decoration: none;
+  }
+  .pill:hover { background: var(--btn-hover); text-decoration: none; }
+  .pill:active { transform: scale(.97); }
+  .fine { max-width: 860px; margin: 22px auto 0; color: var(--gray); font-size: 12px; line-height: 1.45; text-align: left; }
+  .source { padding: 8px 22px 80px; background: var(--wash); }
+  .source pre {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 22px 24px;
+    border-radius: 18px;
+    background: #fff;
+    color: var(--ink);
+    font: 13px/1.7 var(--mono);
+    overflow: auto;
+  }
+  .source .c { color: var(--gray); }
+  footer { background: var(--wash); color: var(--gray); padding: 0 22px 48px; font-size: 12px; line-height: 1.45; }
+  .foot { max-width: 980px; margin: 0 auto; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 18px; }
+  footer a { color: var(--gray); }
+  .js .band h2,
+  .js .band .sub,
+  .js .points > div,
+  .js .tile,
+  .js .spec,
+  .js .specs h2,
+  .js .chat > * {
+    opacity: 0;
+    transform: translateY(22px);
+    transition: opacity 680ms var(--ease), transform 680ms var(--ease);
+  }
+  .js .band.in h2,
+  .js .band.in .sub,
+  .js .band.in .points > div,
+  .js .tile.in,
+  .js .spec.in,
+  .js .specs.in h2,
+  .js .stage.in .chat > * {
+    opacity: 1;
+    transform: none;
+  }
+  .js .band.in .sub { transition-delay: 70ms; }
+  .js .points > div:nth-child(2),
+  .js .stage.in .chat > :nth-child(2) { transition-delay: 110ms; }
+  .js .points > div:nth-child(3),
+  .js .stage.in .chat > :nth-child(3) { transition-delay: 190ms; }
+  .js .tile.in:hover { transform: translateY(-3px); }
+  .rise { opacity: 0; transform: translateY(16px); animation: rise 700ms var(--ease) forwards; }
+  .d1 { animation-delay: 60ms; }
+  .d2 { animation-delay: 140ms; }
+  .d3 { animation-delay: 220ms; }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+  @media (max-width: 760px) {
+    .nav-links { display: none; }
+    .panes { grid-template-columns: 1fr; }
+    .side, .rail { display: none; }
+    .tiles, .cols, .points { grid-template-columns: 1fr; }
+    .spec { grid-template-columns: 1fr; gap: 6px; }
+    .tile { min-height: 0; padding: 28px 24px; }
+    .band { padding: 80px 22px; }
+    .tile { min-height: 280px; padding: 32px 24px; border-radius: 22px; }
+    .points { gap: 28px; margin-top: 40px; }
+    .hero-mark { font-size: 64px; }
+    .col p { min-height: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .rise { animation: none; opacity: 1; transform: none; }
+    .chev, .pill, .blocks i, .sync-track i, .tile { transition: none; animation: none; }
+    .js .band h2, .js .band .sub, .js .points > div, .js .tile, .js .spec, .js .specs h2, .js .chat > * {
+      opacity: 1; transform: none; transition: none;
+    }
+    .band.in .blocks i { flex: 1; opacity: 1; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <div class="wrap">
-    <div class="mark">RUN-LITE</div>
-    <h1>跑在自己电脑上的<br />AI Agent。</h1>
-    <p class="lede">读写文件、跑命令、查网页，把对话、工具调用和工作区收在同一个窗口里；还能通过 QQ 继续聊同一个会话。</p>
-    <div class="cta">
-      <a class="btn primary" href="https://github.com/run666888/run-lite/releases/latest">下载 Windows 版</a>
-      <a class="btn" href="https://github.com/run666888/run-lite">GitHub 仓库</a>
-      <a class="btn" href="https://github.com/run666888/run-lite/releases">全部版本</a>
+<nav class="nav" id="nav">
+  <a class="wordmark" href="#top" aria-label="RUN-LITE"><span>RUN</span><span class="wm-dash">-</span><span>LITE</span></a>
+  <div class="nav-links">
+    <a href="#overview">概览</a>
+    <a href="#window">窗口</a>
+    <a href="#local">工作区</a>
+    <a href="#context">上下文</a>
+    <a href="#qq">QQ</a>
+    <a href="#download">下载</a>
+  </div>
+  <a class="nav-end" href="https://github.com/run666888/run-lite/releases/latest">下载</a>
+</nav>
+
+<header class="hero" id="top">
+  <h1 class="wordmark hero-mark rise" id="overview" aria-label="RUN-LITE"><span>RUN</span><span class="wm-dash">-</span><span>LITE</span></h1>
+  <p class="tag rise d1">跑在自己电脑上的 AI Agent。</p>
+  <p class="lede rise d2">读写文件、跑命令、查网页。对话、工具和工作区收在同一个窗口里。QQ 上发来的一句，桌面这边同时能看见。</p>
+  <p class="hero-links rise d2">
+    <a href="#download">下载 <span class="chev">›</span></a>
+    <a href="#window">进一步了解 <span class="chev">›</span></a>
+  </p>
+  <div class="stage rise d3">
+    <div class="stage-motion">
+    <div class="window" role="img" aria-label="RUN-LITE 窗口：左侧会话，中间对话，右侧计划、文件和上下文">
+      <div class="titlebar">
+        <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="mini">RUN-LITE</span>
+      </div>
+      <div class="panes">
+        <aside class="side">
+          <p class="k">工作区</p>
+          <div class="row on"><i class="dot"></i>arca</div>
+          <div class="row">打开方式</div>
+          <div class="row">上下文压缩</div>
+          <p class="k" style="margin-top:16px">QQ-Lite</p>
+          <div class="row">QQ · 10001</div>
+        </aside>
+        <div class="chat">
+          <div class="bubble">把 README 用 Cursor 打开。</div>
+          <p class="reply">已经交给本机的 Cursor。文件还在这个工作区里，没有上传。</p>
+          <div class="tool"><s>✓</s>用 Cursor 打开 arca/README.md</div>
+        </div>
+        <aside class="rail">
+          <p class="k">计划</p>
+          <div class="row">定位安装路径</div>
+          <div class="row on">打开文件</div>
+          <p class="k" style="margin-top:14px">文件</p>
+          <div class="file">README.md<small>arca</small></div>
+          <p class="k" style="margin-top:14px">上下文 42%</p>
+          <div class="meter" aria-hidden="true"><span></span></div>
+        </aside>
+      </div>
+    </div>
     </div>
   </div>
 </header>
 
-<main class="wrap">
-  <section>
-    <h2>它做什么</h2>
-    <div class="grid">
-      <div class="card">
-        <h3>本地工作区</h3>
-        <p>会话绑定到一个文件夹，Agent 在里面读、写、搜索、跑命令。新建时校验目录，右键就能把对话挪到别的文件夹。</p>
-      </div>
-      <div class="card">
-        <h3>上下文管理</h3>
-        <p>接 billion-context 引擎做压缩与检索；本地模式也会在接近窗口时自动收起最老的段落，百分比按系统提示、工具定义和结果算。</p>
-      </div>
-      <div class="card">
-        <h3>QQ 通道</h3>
-        <p>NapCat 接进来，私聊里发任务；owner 号免审批、直接用主工作区，还能发 <code>/help</code> 之类管理命令。</p>
-      </div>
-      <div class="card">
-        <h3>两端同步</h3>
-        <p>QQ 和桌面共用一条会话事件流：QQ 那边在跑，桌面实时看到思考、工具和正文；桌面发的消息带「【桌面】」推到 QQ。</p>
-      </div>
-      <div class="card">
-        <h3>多模型</h3>
-        <p>OpenAI / Anthropic / DeepSeek / OpenCode 兼容接口，按模型配置窗口与思考强度，随时切换。</p>
-      </div>
-      <div class="card">
-        <h3>开源</h3>
-        <p>Apache-2.0。源码、打包脚本、插件目录都在仓库里，改完自己打一个安装包就行。</p>
-      </div>
+<section class="band" id="window">
+  <h2>一个窗口。<br />会话、对话、文件。</h2>
+  <p class="sub">左边是会话和工作区。中间是对话，也可以换成编辑器。右边放着计划、刚碰过的文件、上下文、子智能体和用量。模型调用、工具执行和文件读写都在本机完成。</p>
+  <div class="points">
+    <div>
+      <h3>会话按文件夹归类</h3>
+      <p>新建会话会带上当前工作区。同一个文件夹不会因为大小写或斜杠不同，在侧栏裂成两栏。</p>
     </div>
-  </section>
+    <div>
+      <h3>对话里能看见工具</h3>
+      <p>思考、命令、搜索和写入按时间排在正文旁边。停在某一步时，界面会停下来等你点头。</p>
+    </div>
+    <div>
+      <h3>编辑器就在旁边</h3>
+      <p>Markdown、Word、PDF、图片和音视频可以直接预览。代码用编辑器打开，改完就写回那个文件。</p>
+    </div>
+  </div>
+</section>
 
-  <section>
-    <h2>下载</h2>
-    <ul class="steps">
-      <li><a href="https://github.com/run666888/run-lite/releases/latest">安装版</a>：<code>RUN-LITE-Setup-x.y.z.exe</code>，装到用户目录，不需要管理员权限。</li>
-      <li><a href="https://github.com/run666888/run-lite/releases/latest">便携版</a>：<code>RUN-LITE-x.y.z-portable-win-x64.zip</code>，解压双击 <code>RUN-LITE.exe</code>，数据在旁边的 <code>data/</code>。</li>
-      <li>未做代码签名，第一次运行 Windows 会提示「未知发布者」，选「仍要运行」。</li>
-    </ul>
-  </section>
+<section class="band wash" id="local">
+  <h2>工作区就是一个文件夹。</h2>
+  <p class="sub">Agent 只在你交给它的目录里读、写、搜索、跑命令。目录不存在时不会硬建。对话也可以挪到另一个文件夹，文件夹被删了会在分组上标出来。</p>
+  <div class="points">
+    <div>
+      <h3>项目记忆</h3>
+      <p>沿目录往上找 AGENTS.md 和 ARCA.md，写进系统提示。越靠近工作区的文件权重越高，改完按修改时间重新读。</p>
+    </div>
+    <div>
+      <h3>打开方式</h3>
+      <p>除了编辑器和系统默认程序，还会列出这台机器上真装了的程序：VS Code、Cursor、Office、浏览器、画图、VLC、7-Zip。也可以在资源管理器里定位。</p>
+    </div>
+    <div>
+      <h3>数据留在 data/</h3>
+      <p>会话、设置和 API Key 写在本机。安装版放在程序旁边的 data/，便携版放在解压目录里。模型请求发往你自己填的地址。</p>
+    </div>
+  </div>
+</section>
 
-  <section>
-    <h2>从源码跑</h2>
-<pre><span class="c"># 需要 Node.js 22+ 和 pnpm / npm</span>
+<section class="band dark" id="context">
+  <h2>上下文满了，<br />它自己收。</h2>
+  <p class="sub">百分比按看得见的内容来算：系统提示、工具定义、摘要和工具结果都算进去。本地引擎到 92% 时，把最老的一段收成摘要，最近四条和当前问题留着。原文还能展开找回。</p>
+  <div class="blocks" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="points">
+    <div>
+      <h3>两种引擎</h3>
+      <p>默认在进程里压缩和检索。也可以换成 billion-context，由它转发模型请求，并接管压缩、检索和提示缓存。</p>
+    </div>
+    <div>
+      <h3>和引擎用同一把尺</h3>
+      <p>切到 bili 之后，面板改用它自己的 contextTokens。百分比和它决定压缩的时机一致。引擎没起来时，请求会退回直连。</p>
+    </div>
+    <div>
+      <h3>子智能体有上限</h3>
+      <p>最多跑 24 轮。轮次多了，会先把较早的工具结果收短，最近的保持原样，避免一次长任务把窗口撑满。</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="qq">
+  <h2>桌面和 QQ，<br />是同一段对话。</h2>
+  <p class="sub">通过 NapCat 的 OneBot 接口收发，不另装依赖。一个会话只有一条事件流：QQ 里跑起来的回合，桌面会实时看到思考、工具和正文；桌面发出的消息，先在 QQ 里出现一条带「【桌面】」的简报。</p>
+  <div class="sync" aria-hidden="true"><span>桌面</span><span class="sync-track"><i>同一段对话</i></span><span>QQ</span></div>
+  <div class="points">
+    <div>
+      <h3>谁能说话</h3>
+      <p>白名单之外的号不会开回合。名单里的号默认是成员，各自一个目录。写进管理员栏的号免审批，也能发管理命令。</p>
+    </div>
+    <div>
+      <h3>手机上不用等卡片</h3>
+      <p>批准模式下，需要拍板的步骤会推一条消息。完全允许开着时直接执行。关掉之后，在 QQ 里回 1 允许、回 2 拒绝。</p>
+    </div>
+    <div>
+      <h3>管理员命令</h3>
+      <p>/help、/model、/drive、/engine、/approve、/allow、/role、/qq。成员发斜杠命令会被告知没有权限。用量按桌面入口和 QQ 通道分开记。</p>
+    </div>
+  </div>
+</section>
+
+<section class="tiles" aria-label="模型与权限">
+  <article class="tile">
+    <h3>换模型，<br />不换工作台。</h3>
+    <p>OpenAI、Anthropic、DeepSeek，以及兼容它们的接口。窗口大小和思考强度按模型分开记，随时可以换，会话还在原来的文件夹里。</p>
+  </article>
+  <article class="tile ink">
+    <h3>读可以放行。<br />写仍要你点头。</h3>
+    <p>批准模式下，读文件和搜索不再逐步确认。写文件和命令仍会弹出批准卡。点一次「总是允许」，命令只记住前两段，写文件只记住目录。</p>
+  </article>
+  <article class="tile ink">
+    <h3>命令有一道栏。</h3>
+    <p>明显破坏性的命令会被拦住，例如清空盘、关机、删注册表。超时和输出也有上限。子进程拿不到 OPENAI_API_KEY 这一类变量。这是防误操作，不是容器隔离。</p>
+  </article>
+  <article class="tile">
+    <h3>Apache-2.0。</h3>
+    <p>源码、打包脚本和内置插件都在仓库里。可以自己改，再打一个安装包。Anthropic 字体只用于软件里的本地渲染，不在这份许可范围内。</p>
+  </article>
+</section>
+
+<section class="specs" id="more">
+  <h2>它还会这些。</h2>
+  <div class="sheet">
+    <div class="spec">
+      <h3>Git</h3>
+      <p>直接调用 git，不经过 shell。可以看状态、差异、日志和分支。提交前会拦住 .env 和私钥这类文件。</p>
+    </div>
+    <div class="spec">
+      <h3>测试</h3>
+      <p>认得出 npm test、vitest、jest、pytest、cargo 和 go。返回通过数、失败数和失败用例的名字，不用自己猜命令。</p>
+    </div>
+    <div class="spec">
+      <h3>无头</h3>
+      <p>npm run headless 可以不打开窗口跑一轮。和界面共用同一份会话和用量。退出码 0 是完成，2 是还要人拍板。</p>
+    </div>
+    <div class="spec">
+      <h3>插件</h3>
+      <p>第一次启动把内置插件铺到 data/plugins。之后以你改过的那份为准，升级不会覆盖。内置的一套可以搜文件、按行读，以及在工作区里跑命令。</p>
+    </div>
+    <div class="spec">
+      <h3>更新</h3>
+      <p>安装版启动大约 8 秒后会静默问一次有没有新版本，只挂提示，不自己下载。设置或托盘里手动检查，下完点「重启并安装」。0.1.2 及更早需要先手动装一次 0.1.3。</p>
+    </div>
+    <div class="spec">
+      <h3>公式与文档</h3>
+      <p>Markdown 用 GFM 渲染，公式用 KaTeX。docx 直接排版，PDF 用系统查看器。旧的 .doc、PPTX 和 XLSX 交给系统程序。</p>
+    </div>
+  </div>
+</section>
+
+<section class="download" id="download">
+  <h2>下载 RUN-LITE。</h2>
+  <p class="sub">Windows x64。目标机器不需要安装 Node.js。</p>
+  <div class="cols">
+    <article class="col">
+      <h3>安装版</h3>
+      <p>RUN-LITE-Setup.exe。安装时可以选择目录，数据写在安装目录的 data/。从 0.1.3 起可以在设置里检查更新，下载完成后再重启安装。</p>
+      <a class="pill" href="https://github.com/run666888/run-lite/releases/latest">下载安装版</a>
+    </article>
+    <article class="col">
+      <h3>便携版</h3>
+      <p>解压后双击 RUN-LITE.exe。数据在同目录的 data/，整个文件夹拷走就能迁移。这一份不走应用内自动更新，换版本时用新的压缩包盖上。</p>
+      <a class="pill" href="https://github.com/run666888/run-lite/releases/latest">下载便携版</a>
+    </article>
+  </div>
+  <p class="fine">安装包没有代码签名。Windows 第一次会提示「未知发布者」，选择「仍要运行」。NapCat 属于第三方协议端，建议用小号、低频使用，不要把端口暴露到公网。</p>
+</section>
+
+<section class="source" id="source">
+<pre><span class="c"># Node.js 22+</span>
 git clone https://github.com/run666888/run-lite.git
 cd run-lite
 npm install
-npm run dev        <span class="c"># 开发模式</span>
-npm run package    <span class="c"># 打安装包，产物在 release/</span></pre>
-  </section>
-
-  <section>
-    <h2>说明</h2>
-    <p>
-      <span class="pill">Windows x64</span>
-      <span class="pill">Electron</span>
-      <span class="pill">Apache-2.0</span>
-      <span class="pill">数据留在本地</span>
-    </p>
-    <p style="color:var(--muted)">会话、设置、API Key 都存在本机的 <code>data/</code> 里，不上传任何服务器；模型请求由你自己填的接口地址发出。Anthropic 字体只用于本地界面渲染，不在 Apache-2.0 授权范围内。</p>
-  </section>
-</main>
+npm run dev        <span class="c"># 开发</span>
+npm run package    <span class="c"># 安装包在 release/</span></pre>
+</section>
 
 <footer>
-  <div class="wrap">
-    <a href="https://github.com/run666888/run-lite">GitHub</a> ·
-    <a href="https://github.com/run666888/run-lite/releases">Releases</a> ·
+  <div class="foot">
+    <span>Copyright © 2026 run666888。</span>
+    <a href="https://github.com/run666888/run-lite">GitHub</a>
+    <a href="https://github.com/run666888/run-lite/releases">版本</a>
     <a href="https://github.com/run666888/run-lite/blob/main/LICENSE">Apache-2.0</a>
-    <div style="margin-top:8px">© 2026 run666888</div>
+    <span>Anthropic 字体只用于软件内的本地渲染，不在这份许可里。</span>
   </div>
 </footer>
+<script>
+  document.documentElement.classList.add("js");
+  const nav = document.getElementById("nav");
+  const motion = document.querySelector(".stage-motion");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let ticking = false;
+  const onScroll = () => {
+    nav.classList.toggle("is-stuck", window.scrollY > 4);
+    if (reduce || !motion || ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      const t = Math.min(1, Math.max(0, window.scrollY / 560));
+      motion.style.transform = `translate3d(0, ${(-28 * t).toFixed(2)}px, 0) scale(${(1 - t * 0.045).toFixed(4)})`;
+    });
+  };
+  onScroll();
+  window.addEventListener("scroll", onScroll, { passive: true });
+  const seen = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add("in");
+      seen.unobserve(entry.target);
+    }
+  }, { threshold: 0.18, rootMargin: "0px 0px -6% 0px" });
+  document.querySelectorAll(".band, .tile, .spec, .specs, .stage").forEach((node) => seen.observe(node));
+</script>
 </body>
 </html>
