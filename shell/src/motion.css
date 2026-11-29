@@ -18,6 +18,8 @@
   --dur-panel: 220ms; /* 弹层、菜单、抽屉 */
   --dur-page: 320ms; /* 页面、工作台整体转场 */
   --dur-exit: 200ms; /* 退场 */
+  --dur-layout: 280ms; /* 工作台/侧栏布局转场：HIG 大容器 */
+  --delay-sidebar: 70ms; /* 侧栏淡入晚于栅格收放 */
   --stagger: 40ms; /* 列表错峰，一次只有一个视觉主角 */
 
   /* 圆角分级（供后续统一，暂不改动现有视觉） */
@@ -85,7 +87,10 @@
 .quick-open,
 .model-pop,
 .stats-pop,
-.question-card {
+.question-card,
+.mode-pop,
+.drive-pop,
+.ws-pop {
   animation: apple-pop var(--dur-panel) var(--ease-enter);
 }
 
@@ -151,13 +156,17 @@
   animation: apple-press var(--dur-tap) var(--ease-spring);
 }
 
-/* 发送键原本 0.92 的按压缩放交给统一配方，避免叠加成 0.89 */
-.send:not(:disabled):active {
+/* 旧实现里 .send/.primary/.ghost 用 transform: scale() 压缩，
+   与 apple-press 的独立 scale 属性会乘在一起（0.97 × 0.97 ≈ 0.94）。
+   这里清掉旧 transform，缩放只由 apple-press 负责。 */
+.send:not(:disabled):active,
+.primary:not(:disabled):active,
+.ghost:not(:disabled):active {
   transform: none;
 }
 
-/* 分段控件与页签指示块：跟手滑过去，轻微弹簧，不来回弹 */
-.mode-glider,
+/* 页签指示块：跟手滑过去，轻微弹簧，不来回弹
+   （模式切换已改成 .mode-pop 菜单，.mode-glider 是旧实现的死代码） */
 .tab-glider {
   transition:
     transform var(--dur-panel) var(--ease-spring),
@@ -166,13 +175,35 @@
 
 /* ---------- 工作台开合属于整体转场：280ms Ease In Out ---------- */
 .work {
-  transition: grid-template-columns 280ms var(--ease-standard);
+  transition: grid-template-columns var(--dur-layout) var(--ease-standard);
 }
 
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: var(--dur-page);
   animation-timing-function: var(--ease-standard);
+}
+
+/* ---------- 设置页：切分区时内容 160ms 上浮 4px ---------- */
+/* 分区是条件渲染（settings.tsx:425 起 section === "x" && ...），
+   切换即重新挂载，所以不需要额外状态机；侧栏高亮保持瞬时，
+   避免同一时刻出现两个视觉主角。 */
+.settings-body .panel-section {
+  animation: apple-row var(--dur-fast) var(--ease-enter);
+}
+
+/* ---------- 输入框：聚焦环 160ms 渐显 ---------- */
+/* 覆盖 .field input（styles.css:830）、.settings-search（runlite.css:1155）、
+   .editor-form（runlite.css:1072）、.question-input、.ws-create、.quick-open，
+   以及 v2.css 的 .window-input / .profile-prompt / .ws-path input / .session-rename。
+   只过渡描边与底色，不碰尺寸，打字时不会抖。 */
+input,
+textarea,
+select {
+  transition:
+    box-shadow var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
 }
 
 /* ---------- 关闭动画后状态仍然清楚 ---------- */
@@ -185,5 +216,10 @@
     animation-delay: 0ms !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

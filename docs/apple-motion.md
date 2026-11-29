@@ -33,9 +33,11 @@
 | `--dur-panel` | 220ms | 弹层、菜单、抽屉、指示块 |
 | `--dur-page` | 320ms | 页面/视图转场 |
 | `--dur-exit` | 200ms | 退场（预留） |
+| `--dur-layout` | 280ms | 工作台、侧栏布局转场（HIG 大容器） |
+| `--delay-sidebar` | 70ms | 侧栏淡入晚于栅格收放 |
 | `--stagger` | 40ms | 列表错峰 |
 
-原有 280ms 的工作台开合按 HIG 归到“大容器 280ms + Ease In Out”，单独保留。
+280ms 的工作台/舞台布局转场归到 `--dur-layout`；仪表环 300ms 归到 `--dur-page`。三份旧 CSS 的 `transition` 已不再出现裸 ms。
 
 ### 圆角分级（已定义，暂未批量替换）
 
@@ -46,21 +48,23 @@
 
 | 目标 | 改动 | 位置 |
 |---|---|---|
-| 弹层内容 | 淡入 + 上移 8px + 98%→100%，220ms Ease Out | `.icons-editor` `.quick-open` `.model-pop` `.stats-pop` `.question-card` |
+| 弹层内容 | 淡入 + 上移 8px + 98%→100%，220ms Ease Out | `.icons-editor` `.quick-open` `.model-pop` `.stats-pop` `.question-card` `.mode-pop` `.drive-pop` `.ws-pop` |
 | 遮罩 | 只淡入 160ms，不再整屏缩放 | `.modal-backdrop` |
 | 弹层选项 | 逐条上浮 4px，错峰 40ms，最多 5 档 | `.question-option:nth-child()` |
 | 列表/卡片 | 新行 160ms 淡入上浮 4px | `.todos > li` `.agent-card` `.usage-card` `.message:last-child` |
 | 工具卡、批准卡 | 由 240ms rise 改为 160ms 行入场 | `.message:not(.settled) .tool/.approval` |
 | 按钮按下 | 100%→97%→100%，120ms 轻微弹簧，用独立 `scale` 属性 | `.primary` `.ghost` `.send` `.chip` `.dock-tabs button` `.modes button` `.seg button` `.quick-icon` `.question-option` `.editor-row` `.session` 等 |
-| 发送键 | 去掉原来 0.92 的缩放，避免和统一配方叠加成 0.89 | `.send:not(:disabled):active` |
-| 分段控件 / 页签指示块 | 滑动 220ms 弹簧 + 透明度 160ms | `.mode-glider` `.tab-glider` |
+| 发送键 / 主次按钮 | 旧 `transform: scale()` 与统一配方会相乘，改成只由 `scale` 属性负责 | `.send` `.primary` `.ghost` 显式 `transform: none`；`.question-option` 只留 `translateX(2px)` |
+| 页签指示块 | 滑动 220ms 弹簧 + 透明度 160ms；模式切换已改成 `.mode-pop` 菜单，`.mode-glider` 是旧实现死代码，不再挂过渡 | `.tab-glider` |
 | 工作台开合 | 280ms Ease In Out | `.work` |
 | 通用入场 | `rise` 改为 8px + 99%→100% | `styles.css` 的 `@keyframes rise` |
 | 减少动态效果 | 全局把时长压到 0.01ms、去掉延迟 | `prefers-reduced-motion: reduce` |
 
-## 4. 曲线令牌替换记录
+## 4. 令牌替换记录
 
-脚本 `.tmp/apple-curves.mjs` 做了机械替换，共 23 处：
+### 曲线（23 处）
+
+脚本 `.tmp/apple-curves.mjs` 做了机械替换：
 
 - `cubic-bezier(0.22, 1, 0.36, 1)` → `var(--ease-enter)`：styles.css 9 处、v2.css 3 处、runlite.css 8 处；
 - `cubic-bezier(.22,1,.36,1)` → `var(--ease-enter)`：runlite.css 2 处；
@@ -68,6 +72,19 @@
 
 旧的 `0.22, 1, 0.36, 1` 是 Ease Out Quint，前段太急、末段太钝；
 换成 HIG 的 `0.2, 0.8, 0.2, 1` 后起手更稳，停下更柔。
+
+### 时长（36 条规则，覆盖 39 处）
+
+脚本 `.tmp/tokenize-durations.mjs`，逐条断言旧串出现次数后才替换，全部命中：
+
+| 原值 | 归到 | 典型场景 |
+|---|---|---|
+| 100 / 120 / 140 | `--dur-tap`（120ms） | 颜色、透明度、小图标反馈 |
+| 150 / 160 / 180 / 200 | `--dur-fast`（160ms） | 背景、阴影、边框、行入场 |
+| 220 / 240 / 260 | `--dur-panel`（220ms） | 浮层、弹出菜单、展开 |
+| 300 | `--dur-page`（320ms） | 仪表环进度 |
+| 280 | `--dur-layout`（280ms） | 工作台、舞台布局 |
+| 70ms 延迟 | `--delay-sidebar` | 侧栏淡入晚于栅格收放 |
 
 ## 5. 怎么继续加动效
 
@@ -99,3 +116,72 @@ npm run build --prefix shell
 - **圆角未统一**：只定义了令牌，没有批量改，避免一次性改变整体视觉。
 - **`ease` 未全量替换**：120ms 的颜色过渡里差异肉眼不可辨，保留原值以降低回归面。
 - **`scale` 属性**：按下反馈用独立 `scale` 而非 `transform`，这样不会覆盖各组件自己的 `transform`（如选项的 translateX、发送键的缩放）。需要 Chromium 104+，项目现有环境满足。
+
+## 8. 复核（2026-11-29 16:15；P1–P7 于 16:25–16:55 落地）
+
+实测口径：`arca/shell/src/` 下 `styles.css` `v2.css` `runlite.css` 三份旧 CSS。
+
+### 已经到位
+
+| 检查项 | 结果 |
+|---|---|
+| `motion.css` 引入位置 | `main.tsx:7`，在三份旧 CSS 之后，覆盖顺序正确 |
+| 旧贝塞尔曲线 | `cubic-bezier(0.22, 1, 0.36, 1)` 在源码 0 处；`cubic-bezier(.22,1,.36,1)` 0 处 |
+| 曲线令牌 | 77 处 `var(--ease-*)` 引用；`transition` 里裸 `ease`/`linear` 为 0（进度条 `linear` 刻意保留） |
+| 构建产物 | `dist/assets/index-*.css` 含 `--ease-enter` 28 处、`@keyframes apple-pop/row/press`，旧曲线 0 处 |
+| 弹层一致性 | 本轮补上 `.mode-pop` `.drive-pop` `.ws-pop`，与 `.model-pop` `.stats-pop` 等同配方 |
+| 按下反馈 | 本轮清掉 `.send`（0.92）、`.primary`/`.ghost`（0.97）、`.question-option`（0.995）的旧 `transform` 缩放，避免与 `scale` 属性相乘 |
+| 时长令牌 | 三份旧 CSS `var(--dur-*)` 73 处；`transition` 里裸 ms / 裸 s 均 0；新增 `--dur-layout` 280ms 与 `--delay-sidebar` 70ms |
+| 时间档位 | 裸值九档收敛到 120/160/220/280/320 五档（280 仅布局，320 仅仪表环） |
+
+### 还没到位（按性价比排序）
+
+| 优先级 | 问题 | 证据 | 建议 |
+|---|---|---|---|
+| P1 | ~~时长令牌覆盖率 0~~ 已做 | 三份旧 CSS 从 `var(--dur-*)` 0 处 → 70 处；`transition` 里裸 ms 39 → 0 | 36 条规则机械替换（`.tmp/tokenize-durations.mjs`） |
+| P2 | ~~时长档位过散~~ 已做 | 120/140/150 → `--dur-tap` 或 `--dur-fast`，180/200 → `--dur-fast`，220/240/260 → `--dur-panel`，300 → `--dur-page`，280 → `--dur-layout` | 视觉变化控制在 ±40ms，需要逐屏目测确认 |
+| P3 | ~~死代码~~ 已做 | `.mode-glider` 在 TSX 0 处，CSS 已清零（`styles.css:597/607/609-611`）；两份 `::view-transition-*` 与 `rise 240ms`、`scale(0.92)` 已删；构建产物 `mode-glider` 5 → 0 | `.tmp/cleanup-motion-deadcss.mjs`、`.tmp/remove-mode-glider.mjs` 按行清理 |
+| P4 | 用 `left` 做动画（已令牌化，未改 transform） | `runlite.css:4446` 改为 `transition: left var(--dur-fast) var(--ease-standard)`；仍走 `left`：`.wordmark` 已用 `translate(-50%,-50%)` 居中，`calc(max(...) - 50%)` 插值不稳 | 真要改成 transform，需给 `.wordmark` 外套 0 宽锚点，收益小于风险 |
+| P5 | ~~开关偏慢~~ 已改善 | `styles.css:809` `.switch i` 现为 `transform var(--dur-panel)`（220ms）+ `width var(--dur-tap)`（120ms），原 280/160 | 目测确认即可 |
+| P6 | ~~颜色过渡未归令牌~~ 已做 | 三份 CSS `transition` 内裸 `ease` / `linear` 为 0；`v2.css:1070` 的 `0.12s ease` 已改 `var(--dur-tap) var(--ease-standard)` | 唯一保留的 `linear` 是 `runlite.css:2427` 进度条宽度，刻意 |
+| P7 | ~~reduced-motion 两份~~ 已做 | `styles.css` 旧 reduce 块（885-890）已删，只留 `motion.css` 的 0.01ms 版本，并在其中补 `::view-transition-*{animation:none}` | 无障碍行为不变，`transitionend` 仍会触发 |
+| P8 | 没有退场动画 | React 卸载即消失，弹层关闭是硬切 | 单独议题：挂载状态机或 View Transition API |
+
+### 复现命令
+
+```powershell
+cd arca\shell\src
+(Select-String -Path styles.css,v2.css,runlite.css -Pattern 'var\(--dur-' -AllMatches).Matches.Count    # 73
+(Select-String -Path styles.css,v2.css,runlite.css -Pattern 'transition[^;]*[0-9]+m?s\b' -AllMatches).Count # 0
+(Select-String -Path styles.css,v2.css,runlite.css -Pattern 'var\(--ease-' -AllMatches).Matches.Count    # 77
+(Select-String -Path styles.css,v2.css,runlite.css -Pattern 'mode-glider' -AllMatches).Count             # 0
+```
+
+## 9. 设置页与输入框（2026-11-29 20:30 核查）
+
+结论：整页进入有，分区切换和输入框聚焦都没有；本轮补上后者。
+
+| 位置 | 改之前 | 现在 |
+| --- | --- | --- |
+| 设置页整页进入 | 有：`styles.css:768` `.subpage, .home { animation: rise var(--dur-page) var(--ease-enter) }` | 未改 |
+| 设置页分区切换 | 无：`settings.tsx:425` 起用 `{section === "x" && ...}` 条件渲染，点左侧导航时右侧整块硬切 | `motion.css` `.settings-body .panel-section`，160ms 上浮 4px；切换即挂载，正好触发 |
+| 主输入框 composer | 有：`styles.css:574` `.composer { transition: box-shadow var(--dur-fast) var(--ease-standard) }` | 未改 |
+| 设置页 `.field input` | 无：`styles.css:839` 聚焦时 box-shadow 从 0.5px 灰线直接跳到 1px 强调色 | 统一 160ms 过渡 box-shadow / border-color / background-color |
+| `.settings-search` | 无：`runlite.css:1168` 只换 border-color | 同上 |
+| `.editor-form input/select` | 无：`runlite.css:1072` | 同上 |
+| `.question-input` / `.ws-create` / `.quick-open` / `.window-input` / `.profile-prompt` / `.ws-path input` / `.session-rename` | 全部硬跳 | 同上 |
+
+### 并发写坏的修复
+
+`motion.css` 在 16:55–20:30 之间被自动推进重复追加同一段规则，末段出现 7 份 `.settings-body .panel-section` 与 `input,textarea,select` 的重复块，行数 204 → 300。已用 `.tmp/dedupe-motion.mjs` 收敛为每样一份，行数 226。CSS 重复不影响正确性，但会让「覆盖率」统计失真。
+
+教训：同一文件不要多段并行追加；追加前先 grep 标记，命中就跳过。
+
+### 复现
+
+```powershell
+cd arca\shell\src
+(Select-String -Path motion.css -Pattern 'settings-body .panel-section' -AllMatches).Matches.Count   # 1
+(Select-String -Path motion.css -Pattern '^input,$' -AllMatches).Matches.Count                     # 1
+(Select-String -Path styles.css -Pattern 'animation: rise' -AllMatches).Matches.Count              # 1
+```

@@ -8,12 +8,22 @@ function slashify(value: string) {
   return value.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+const FOLD_KEY = "run-lite-tree-fold";
+
+function readFold(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]") as unknown;
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function WorkspaceTree({
   roots,
   refreshKey,
   onOpen,
   onPick,
-  onSwitch,
   onAdd,
   onRemove,
   onRefresh,
@@ -23,14 +33,50 @@ export function WorkspaceTree({
   refreshKey: number;
   onOpen: (abs: string) => void;
   onPick: (abs: string) => void;
-  onSwitch: (path: string) => void;
   onAdd: () => void;
   onRemove: (path: string) => void;
   onRefresh: () => void;
   dotColorOf?: (path: string) => string | undefined;
 }) {
+  // 每个根文件夹都能整体折叠（记在本地，重开还在）；顶部的按钮一次性收起/展开。
+  const [folded, setFolded] = useState<string[]>(readFold);
+  // 换这个数就把所有更深一层的目录也关掉（子目录的展开状态在 TreeDir 自己身上）。
+  const [nestedKey, setNestedKey] = useState(0);
+
+  useEffect(() => {
+    localStorage.setItem(FOLD_KEY, JSON.stringify(folded));
+  }, [folded]);
+
+  // 根被拿掉之后，折叠记录里的旧路径就没用了。
+  useEffect(() => {
+    const alive = new Set(roots.map((root) => root.path));
+    setFolded((current) => (current.some((item) => !alive.has(item)) ? current.filter((item) => alive.has(item)) : current));
+  }, [roots]);
+
+  const allFolded = roots.length > 0 && roots.every((root) => folded.includes(root.path));
+
+  function toggleRoot(path: string) {
+    setFolded((current) => (current.includes(path) ? current.filter((item) => item !== path) : [...current, path]));
+  }
+
+  function toggleAll() {
+    if (allFolded) {
+      setFolded([]);
+      return;
+    }
+    setFolded(roots.map((root) => root.path));
+    setNestedKey((value) => value + 1);
+  }
+
   return (
     <div className="tree">
+      {roots.length > 0 && (
+        <div className="tree-bar">
+          <button className="tree-foldall" type="button" onClick={toggleAll} title={allFolded ? "把每个根文件夹都展开" : "把每个根文件夹都收起来，连同里面展开的子目录"}>
+            {allFolded ? "全部展开" : "全部收起"}
+          </button>
+        </div>
+      )}
       {roots.map((root, index) => (
         <RootSection
           key={root.path}
@@ -38,9 +84,11 @@ export function WorkspaceTree({
           index={index}
           removable={roots.length > 1}
           refreshKey={refreshKey}
+          folded={folded.includes(root.path)}
+          nestedKey={nestedKey}
+          onFold={() => toggleRoot(root.path)}
           onOpen={onOpen}
           onPick={onPick}
-          onSwitch={onSwitch}
           onRemove={onRemove}
           onRefresh={onRefresh}
           dotColor={dotColorOf?.(root.path)}
@@ -58,9 +106,11 @@ function RootSection({
   index,
   removable,
   refreshKey,
+  folded,
+  nestedKey,
+  onFold,
   onOpen,
   onPick,
-  onSwitch,
   onRemove,
   onRefresh,
   dotColor,
@@ -69,9 +119,11 @@ function RootSection({
   index: number;
   removable: boolean;
   refreshKey: number;
+  folded: boolean;
+  nestedKey: number;
+  onFold: () => void;
   onOpen: (abs: string) => void;
   onPick: (abs: string) => void;
-  onSwitch: (path: string) => void;
   onRemove: (path: string) => void;
   onRefresh: () => void;
   dotColor?: string;
@@ -106,13 +158,23 @@ function RootSection({
   const base = slashify(root.path);
 
   return (
-    <div className="tree-root">
+    <div className="tree-root" data-folded={folded ? "true" : "false"}>
       <div className="tree-head">
-        <button className="tree-title" type="button" title={root.path} onClick={() => onSwitch(root.path)}>
+        <button
+          className="tree-fold"
+          type="button"
+          aria-expanded={!folded}
+          aria-label={folded ? `展开 ${shortName(root.path)}` : `收起 ${shortName(root.path)}`}
+          title={folded ? "展开这个文件夹" : "收起这个文件夹"}
+          onClick={onFold}
+        >
+          <ChevronIcon open={!folded} />
+        </button>
+        {/* 只当标题用：文件区只负责“看”，点它不会再换文件夹、更不会把对话带走。 */}
+        <div className="tree-title" title={root.path}>
           {dotColor ? <i className="ws-dot" style={{ background: dotColor }} /> : <FolderIcon />}
           <span>{shortName(root.path)}</span>
-          <em>切换</em>
-        </button>
+        </div>
         <button className="icon-button" type="button" aria-label="刷新目录" onClick={onRefresh}>
           <RefreshIcon />
         </button>
@@ -122,11 +184,12 @@ function RootSection({
           </button>
         )}
       </div>
+      {!folded && (
       <div className="tree-body">
         {error && <p className="banner">{error}</p>}
         {loading && !listing && <p className="dock-empty">正在列出</p>}
         {dirs.map((entry) => (
-          <TreeDir key={entry.name} base={base} ws={index} rel={entry.name} name={entry.name} depth={0} onOpen={onOpen} onPick={onPick} />
+          <TreeDir key={entry.name} base={base} ws={index} rel={entry.name} name={entry.name} depth={0} resetKey={nestedKey} onOpen={onOpen} onPick={onPick} />
         ))}
         {files.map((entry) => (
           <TreeFile key={entry.name} abs={`${base}/${entry.name}`} name={entry.name} size={entry.size} depth={0} onOpen={onOpen} onPick={onPick} />
@@ -134,6 +197,7 @@ function RootSection({
         {listing && listing.entries.length === 0 && <p className="dock-empty">这个文件夹是空的。</p>}
         {listing?.truncated && <p className="file-hint">只列出前 200 项，更大的目录请用右侧文件区。</p>}
       </div>
+      )}
     </div>
   );
 }
@@ -144,6 +208,7 @@ function TreeDir({
   rel,
   name,
   depth,
+  resetKey,
   onOpen,
   onPick,
 }: {
@@ -152,12 +217,18 @@ function TreeDir({
   rel: string;
   name: string;
   depth: number;
+  resetKey: number;
   onOpen: (abs: string) => void;
   onPick: (abs: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [listing, setListing] = useState<FileListing | null>(null);
   const [error, setError] = useState("");
+
+  // 「全部收起」时把子目录也关掉；这个数字是 WorkspaceTree 那边换的。
+  useEffect(() => {
+    if (resetKey > 0) setOpen(false);
+  }, [resetKey]);
 
   useEffect(() => {
     if (!open || listing) return;
@@ -189,7 +260,7 @@ function TreeDir({
           {error && <p className="banner" style={{ paddingLeft: 8 + (depth + 1) * 14 }}>{error}</p>}
           {!listing && !error && <p className="dock-empty" style={{ paddingLeft: 22 + depth * 14 }}>正在列出</p>}
           {dirs.map((entry) => (
-            <TreeDir key={entry.name} base={base} ws={ws} rel={`${rel}/${entry.name}`} name={entry.name} depth={depth + 1} onOpen={onOpen} onPick={onPick} />
+            <TreeDir key={entry.name} base={base} ws={ws} rel={`${rel}/${entry.name}`} name={entry.name} depth={depth + 1} resetKey={resetKey} onOpen={onOpen} onPick={onPick} />
           ))}
           {files.map((entry) => (
             <TreeFile key={entry.name} abs={`${base}/${rel}/${entry.name}`} name={entry.name} size={entry.size} depth={depth + 1} onOpen={onOpen} onPick={onPick} />

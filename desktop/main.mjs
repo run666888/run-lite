@@ -4,8 +4,10 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import electronUpdater from "electron-updater";
 
 const { app, BrowserWindow, ipcMain, nativeTheme, shell, screen, Tray, Menu, nativeImage } = electron;
+const { autoUpdater } = electronUpdater;
 
 app.setAppUserModelId("com.runlite.desktop");
 
@@ -79,6 +81,13 @@ function createTray(icon) {
       Menu.buildFromTemplate([
         { label: "显示 RUN-LITE", click: showWindow },
         { label: "隐藏到托盘", click: () => win?.hide() },
+        {
+          label: "检查更新",
+          click: () => {
+            updateWanted = true;
+            void autoUpdater.checkForUpdates().catch(() => {});
+          },
+        },
         { type: "separator" },
         {
           label: "退出 RUN-LITE",
@@ -95,6 +104,74 @@ function createTray(icon) {
     note(`托盘没起来：${error instanceof Error ? error.message : String(error)}`);
   }
 }
+
+// ── 一键更新 ────────────────────────────────────────────────────────────
+// 安装版（electron-builder 的 NSIS）通过 GitHub Release 的 latest.yml 检查新版本：
+// 点一次「检查更新」= 检查 + 自动下载，下载完按钮变成「重启并安装」，点一下就地升级。
+// 开发版没有更新源，直接回 dev 状态，免得误触。
+let updateState = {
+  state: app.isPackaged ? "idle" : "dev",
+  version: app.getVersion(),
+  available: null,
+  percent: 0,
+  error: "",
+};
+let updateWanted = false;
+
+function pushUpdate(patch) {
+  updateState = { ...updateState, ...patch };
+  win?.webContents.send("update:state", updateState);
+  return updateState;
+}
+
+function setupUpdater() {
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("checking-for-update", () => pushUpdate({ state: "checking", error: "" }));
+  autoUpdater.on("update-available", (info) => {
+    const available = {
+      version: String(info?.version ?? ""),
+      date: info?.releaseDate ?? "",
+      notes: typeof info?.releaseNotes === "string" ? info.releaseNotes.slice(0, 600) : "",
+    };
+    pushUpdate({ state: "available", available, percent: 0, error: "" });
+    if (!updateWanted) return;
+    void autoUpdater.downloadUpdate().catch((error) => pushUpdate({ state: "error", error: String(error?.message ?? error) }));
+  });
+  autoUpdater.on("update-not-available", () => pushUpdate({ state: "latest", available: null, error: "" }));
+  autoUpdater.on("download-progress", (progress) => pushUpdate({ state: "downloading", percent: Math.round(progress?.percent ?? 0) }));
+  autoUpdater.on("update-downloaded", (info) =>
+    pushUpdate({ state: "ready", percent: 100, available: { version: String(info?.version ?? updateState.available?.version ?? "") } }),
+  );
+  autoUpdater.on("error", (error) => pushUpdate({ state: "error", error: String(error?.message ?? error) }));
+  // 启动 8 秒后静默查一次：有新版先把小红点/版本号挂出来，不擅自下载。
+  setTimeout(() => {
+    void autoUpdater.checkForUpdates().catch(() => {});
+  }, 8000);
+}
+
+ipcMain.handle("update:state", () => updateState);
+
+ipcMain.handle("update:check", async () => {
+  if (!app.isPackaged) return pushUpdate({ state: "dev" });
+  updateWanted = true;
+  pushUpdate({ state: "checking", error: "" });
+  try {
+    await autoUpdater.checkForUpdates();
+  } catch (error) {
+    pushUpdate({ state: "error", error: String(error?.message ?? error) });
+  }
+  return updateState;
+});
+
+ipcMain.handle("update:install", () => {
+  if (updateState.state !== "ready") return false;
+  quitting = true;
+  // isSilent=false 走安装向导，isForceRunAfter=true 装完自动打开。
+  setImmediate(() => autoUpdater.quitAndInstall(false, true));
+  return true;
+});
 
 const RUNTIME_LOG = path.join(PORTABLE_DATA, "logs", "runtime.log");
 
@@ -541,6 +618,7 @@ app.whenReady().then(async () => {
     }
     createWindow(url);
     createTray(path.join(HERE, "icons", "icon.ico"));
+    setupUpdater();
     watchHotFiles();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

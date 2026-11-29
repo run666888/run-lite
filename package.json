@@ -1,7 +1,7 @@
 {
   "name": "run-lite",
   "productName": "RUN-LITE",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "private": true,
   "type": "module",
   "description": "RUN-LITE：本地优先的 AI Agent 桌面工作台",
@@ -19,10 +19,18 @@
     "app:dev": "npm run dev --prefix desktop",
     "setup": "npm install --prefix shell && npm install --prefix desktop",
     "package": "npm run build && electron-builder --win nsis",
-    "package:dir": "npm run build && electron-builder --win dir"
+    "package:dir": "npm run build && electron-builder --win dir",
+    "publish": "npm run build && electron-builder --win nsis --publish always"
   },
   "build": {
     "appId": "com.runlite.desktop",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "run666888",
+        "repo": "run-lite"
+      }
+    ],
     "productName": "RUN-LITE",
     "electronVersion": "45.5.0",
     "electronDist": "desktop/node_modules/electron/dist",
@@ -74,5 +82,8 @@
   },
   "devDependencies": {
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

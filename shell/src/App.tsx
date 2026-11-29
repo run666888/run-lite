@@ -314,6 +314,7 @@ export function App() {
   const [picker, setPicker] = useState(false);
   const [pickerAdd, setPickerAdd] = useState(false);
   const [pickerMove, setPickerMove] = useState<Session | null>(null);
+  const [pickerDefault, setPickerDefault] = useState(false);
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
@@ -1930,19 +1931,28 @@ export function App() {
         )}
         {config && (
           <div className="bar-right">
-            {active?.channel === "qq" ? (
+            {active ? (
               <button
                 className="chip workspace"
                 type="button"
-                data-qq="true"
-                title={`QQ-Lite · ${active.qqUser ? `号 ${active.qqUser}` : "QQ"}\n这个对话的文件放在 ${active.workspace || config.workspace}\n点一下，给这个对话单独换个文件夹`}
+                data-qq={active.channel === "qq" ? "true" : "false"}
+                title={
+                  active.channel === "qq"
+                    ? `QQ-Lite · ${active.qqUser ? `号 ${active.qqUser}` : "QQ"}\n这个对话的文件放在 ${active.workspace || config.workspace}\n点一下，给这个对话单独换个文件夹`
+                    : `${active.workspace || config.workspace}\n这个对话的文件放在这里\n点一下，给这个对话单独换个文件夹`
+                }
                 onClick={() => setPickerMove(active)}
               >
                 <span className="chip-dot" aria-hidden />
-                QQ-Lite
+                {active.channel === "qq" ? "QQ-Lite" : shortName(active.workspace || config.workspace)}
               </button>
             ) : (
-              <button className="chip workspace" type="button" title={`${config.workspace}\n点一下换工作区`} onClick={() => setPicker(true)}>
+              <button
+                className="chip workspace"
+                type="button"
+                title={`新对话默认放在 ${config.workspace}\n点一下换默认文件夹`}
+                onClick={() => setPickerDefault(true)}
+              >
                 <span className="chip-dot" aria-hidden />
                 {shortName(config.workspace)}
               </button>
@@ -2118,7 +2128,6 @@ export function App() {
                     refreshKey={treeKey}
                     onOpen={(abs) => void openFile(abs)}
                     onPick={insertRead}
-                    onSwitch={() => openPicker(false)}
                     onAdd={() => openPicker(true)}
                     onRemove={(target) => void removeWorkspaceRoot(target)}
                     onRefresh={() => setTreeKey((value) => value + 1)}
@@ -2141,9 +2150,12 @@ export function App() {
                   <button
                     className="sess-ws"
                     type="button"
-                    title="新建工作区"
-                    aria-label="新建工作区"
-                    onClick={() => setPicker(true)}
+                    title="挂载一个文件夹"
+                    aria-label="挂载一个文件夹"
+                    onClick={() => {
+                      setPickerAdd(true);
+                      setPicker(true);
+                    }}
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path
@@ -2208,7 +2220,7 @@ export function App() {
                       aria-label={`在 ${group.label} 新建会话`}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void openWorkspace(group.workspace, { fresh: true });
+                        void openWorkspace(group.workspace, { fresh: true, saved: true });
                       }}
                     >
                       ＋
@@ -2530,7 +2542,6 @@ export function App() {
                           refreshKey={treeKey}
                           onOpen={(abs) => void openFile(abs)}
                           onPick={insertRead}
-                          onSwitch={() => openPicker(false)}
                           onAdd={() => openPicker(true)}
                           onRemove={(target) => void removeWorkspaceRoot(target)}
                           onRefresh={() => setTreeKey((value) => value + 1)}
@@ -2573,7 +2584,7 @@ export function App() {
           <Settings
             config={config}
             onChange={setConfig}
-            onPickWorkspace={() => setPicker(true)}
+            onPickWorkspace={() => setPickerDefault(true)}
             onClose={() => setPage("chat")}
             section={settingsSection}
             onSection={setSettingsSection}
@@ -2631,13 +2642,25 @@ export function App() {
         <WorkspacePicker
           config={config}
           mode={pickerAdd ? "add" : "switch"}
-          onClose={() => setPicker(false)}
+          onClose={() => {
+            setPicker(false);
+            setPickerAdd(false);
+          }}
           onChanged={(next) => {
             setConfig(next);
             setTreeKey((value) => value + 1);
             setPicker(false);
             if (!pickerAdd) void openWorkspace(next.workspace, { saved: true });
           }}
+        />
+      )}
+
+      {pickerDefault && config && (
+        <WorkspacePicker
+          config={config}
+          mode="default"
+          onClose={() => setPickerDefault(false)}
+          onChanged={setConfig}
         />
       )}
 
@@ -2980,6 +3003,7 @@ function TouchedFiles({
 }) {
   const [showAll, setShowAll] = useState(false);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [menuUp, setMenuUp] = useState(false);
   const [copied, setCopied] = useState("");
   const { core, rest } = splitTouched(paths);
   const shown = showAll ? [...core, ...rest] : core.slice(0, 5);
@@ -3009,14 +3033,39 @@ function TouchedFiles({
     }
   }
 
+  // 菜单固定向下开时，贴在滚动容器底部的卡片会把菜单裁掉一半：
+  // 先量出夹住卡片的容器底边，下方塞不下就朝上开。
+  function openMenu(path: string, anchor: HTMLElement) {
+    if (menuFor === path) {
+      setMenuFor(null);
+      return;
+    }
+    const MENU_HEIGHT = 132;
+    const rect = anchor.getBoundingClientRect();
+    let floor = window.innerHeight;
+    let ceiling = 0;
+    for (let node = anchor.parentElement; node; node = node.parentElement) {
+      const style = window.getComputedStyle(node);
+      if (/(auto|scroll|hidden|clip)/.test(style.overflowY + style.overflowX)) {
+        const box = node.getBoundingClientRect();
+        floor = Math.min(floor, box.bottom);
+        ceiling = Math.max(ceiling, box.top);
+      }
+    }
+    const below = floor - rect.bottom;
+    const above = rect.top - ceiling;
+    setMenuUp(below < MENU_HEIGHT && above > below);
+    setMenuFor(path);
+  }
+
   const render = (path: string) => {
     const name = path.split("/").pop() ?? path;
     const dir = path.slice(0, Math.max(0, path.length - name.length - 1));
     const badge = fileBadge(name);
     const intermediate = INTERMEDIATE_PATH.test(path) || INTERMEDIATE_EXT.test(path);
-    const primary = () => {
+    const primary = (event: React.MouseEvent<HTMLButtonElement>) => {
       if (mode === "system") onSystem(path);
-      else if (mode === "ask") setMenuFor((value) => (value === path ? null : path));
+      else if (mode === "ask") openMenu(path, event.currentTarget);
       else onOpen(path);
     };
     const hint = mode === "system" ? "用系统默认程序打开" : mode === "ask" ? "选择打开方式" : "在编辑器打开";
@@ -3042,10 +3091,11 @@ function TouchedFiles({
           className="file-card-more"
           aria-label={`选择 ${name} 的打开方式`}
           aria-expanded={menuFor === path}
+          data-up={menuFor === path && menuUp ? "true" : "false"}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();
-            setMenuFor((value) => (value === path ? null : path));
+            openMenu(path, event.currentTarget);
           }}
         >
           <span className="file-card-open" aria-hidden="true">
@@ -3055,7 +3105,7 @@ function TouchedFiles({
           </span>
         </button>
         {menuFor === path && (
-          <div className="file-card-menu" role="menu" onPointerDown={(event) => event.stopPropagation()}>
+          <div className="file-card-menu" role="menu" data-up={menuUp ? "true" : "false"} onPointerDown={(event) => event.stopPropagation()}>
             <button type="button" role="menuitem" onClick={() => { setMenuFor(null); onOpen(path); }}>
               在编辑器中打开
             </button>

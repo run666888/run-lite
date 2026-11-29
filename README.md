@@ -87,6 +87,27 @@ npm run package
 npm run package:dir
 ```
 
+## 更新与发布
+
+安装版（NSIS 装出来的那个）内置了 `electron-updater`，更新源是 GitHub Release：`run666888/run-lite`。
+
+客户端这边：
+
+- 启动 8 秒后静默查一次有没有新版本，有就只把版本号挂出来，不擅自下载。
+- 设置 → 通用 → **版本与更新** 里点「检查更新」：发现新版会立刻开始下载并显示进度，下载完按钮变成「重启并安装」，点一下就地升级。
+- 托盘右键菜单里也有「检查更新」，等于同一个入口。
+- 网页版没有这段（桥不存在，那一行会说明）；便携版 zip 也不走自动更新，直接下新 zip 覆盖即可。
+
+发布一个新版本：
+
+1. 改 `package.json` 的 `version`（比如 0.1.4），顺手改 `desktop/package.json`。
+2. `npm run publish` —— 会先构建前端，再用 electron-builder 打 NSIS 包并上传到 GitHub Release（`RUN-LITE-Setup-x.y.z.exe`、`.blockmap`、`latest.yml`）。
+3. 需要 `GH_TOKEN` 环境变量，或者本机 gh 已经登录（electron-builder 会读 `GH_TOKEN`；`gh auth token` 可以直接喂给它）。
+
+已经装了 0.1.3 及以后版本的人，下次检查就能一键更新；**0.1.2 及更早的版本里没有更新模块**，那批用户需要手动装一次 0.1.3，之后才会自动收到后面的版本。
+
+更新源是公开仓库，客户端不携带任何 token；想换私有源或自己的服务器，把 `package.json` 里 `build.publish` 换成 `generic`（例如 `{"provider":"generic","url":"https://your.host/runlite/"}`）即可，记得同时把 `latest.yml` 传到那个地址。
+
 ## 字体
 
 界面优先使用 `shell/public/fonts` 下的 Anthropic 字体，中文按字体栈回退到 Noto Sans SC；`node scripts/check-fonts.mjs` 可检查是否还有硬编码字体。

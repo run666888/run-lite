@@ -4,6 +4,109 @@ import { ModePane, PluginsPane, SkillsManager, UsagePane } from "./panels";
 import { recentWorkspaces, shortPath } from "./workspace";
 import type { Config, Effort, ModePreset, ModelProfile, NapcatStatus, ProviderConfig, SettingsSection, UsageSummary } from "./types";
 
+type UpdateState = {
+  state: "dev" | "idle" | "checking" | "available" | "downloading" | "ready" | "latest" | "error";
+  version: string;
+  available: { version?: string; date?: string; notes?: string } | null;
+  percent: number;
+  error: string;
+};
+
+type UpdatesBridge = {
+  state: () => Promise<UpdateState>;
+  check: () => Promise<UpdateState>;
+  install: () => Promise<boolean>;
+  onState: (callback: (state: UpdateState) => void) => void;
+};
+
+function updatesBridge() {
+  return (globalThis as { updates?: UpdatesBridge }).updates;
+}
+
+function updateLine(update: UpdateState | null, hasBridge: boolean) {
+  if (!hasBridge) return "网页版没有更新检查；安装版会从 GitHub Release 拉新版本，下载完点一下重启就换新。";
+  if (!update) return "正在读取版本…";
+  if (update.state === "dev") return `当前 ${update.version}（开发版不连更新源）。`;
+  if (update.state === "checking") return "正在问 GitHub 有没有新版本…";
+  if (update.state === "available") return `发现 ${update.available?.version ?? "新版本"}，开始下载…`;
+  if (update.state === "downloading") return `正在下载 ${update.percent}%…`;
+  if (update.state === "ready") return `新版 ${update.available?.version ?? ""} 已经下载好，重启一下就能装上。`;
+  if (update.state === "latest") return `当前 ${update.version}，已经是最新版本。`;
+  if (update.state === "error") return `更新没走通：${update.error || "未知错误"}`;
+  return `当前 ${update.version}。`;
+}
+
+// 版本与更新：主进程负责检查/下载/安装，这里只显示状态和一个按钮。
+function UpdatesRow() {
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [asked, setAsked] = useState(false);
+  const bridge = updatesBridge();
+
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    void bridge
+      .state()
+      .then((next) => {
+        if (alive) setUpdate(next);
+      })
+      .catch(() => {});
+    bridge.onState((next) => {
+      if (alive) setUpdate(next);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
+
+  const check = async () => {
+    if (!bridge) return;
+    setBusy(true);
+    setAsked(true);
+    try {
+      setUpdate(await bridge.check());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const install = async () => {
+    if (!bridge) return;
+    await bridge.install();
+  };
+
+  const ready = update?.state === "ready";
+  const working = busy || update?.state === "checking" || update?.state === "downloading";
+  return (
+    <div className="row">
+      <div>
+        <strong>版本与更新</strong>
+        <p>{updateLine(update, Boolean(bridge))}</p>
+        {update?.state === "downloading" && (
+          <div className="update-bar" aria-hidden="true">
+            <i style={{ width: `${Math.max(2, update.percent)}%` }} />
+          </div>
+        )}
+        {update?.available?.notes && (update.state === "ready" || (update.state === "available" && asked)) && (
+          <p className="update-note">{update.available.notes.split("\n").slice(0, 6).join(" ")}</p>
+        )}
+      </div>
+      <div className="choices">
+        {ready ? (
+          <button type="button" onClick={() => void install()}>
+            重启并安装
+          </button>
+        ) : (
+          <button type="button" disabled={!bridge || working} onClick={() => void check()}>
+            {working ? "检查中…" : "检查更新"}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const presets = [
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com", model: "deepseek-flash", thinking: true },
   { id: "openai", label: "GPT", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", thinking: false },
@@ -468,6 +571,7 @@ export function Settings({
                     去技能
                   </button>
                 </div>
+                <UpdatesRow />
               </div>
             </section>
           )}

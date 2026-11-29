@@ -120,7 +120,7 @@ button { cursor: pointer; }
   display: grid;
   grid-template-columns: 288px minmax(0, 1fr) 0px;
   grid-template-rows: minmax(0, 1fr);
-  transition: grid-template-columns 280ms var(--ease-enter);
+  transition: grid-template-columns var(--dur-layout) var(--ease-standard);
 }
 .app[data-side="closed"] .work { grid-template-columns: 0px minmax(0, 1fr) 0px; }
 .app[data-dock="open"] .work { grid-template-columns: 288px minmax(0, 1fr) 300px; }
@@ -137,12 +137,12 @@ button { cursor: pointer; }
   background: var(--sidebar);
   box-shadow: inset -0.5px 0 0 var(--line);
   opacity: 1;
-  transition: opacity 200ms ease 70ms;
+  transition: opacity var(--dur-fast) var(--ease-standard) var(--delay-sidebar);
 }
 .app[data-side="closed"] .sidebar {
   opacity: 0;
   pointer-events: none;
-  transition: opacity 100ms ease;
+  transition: opacity var(--dur-tap) var(--ease-exit);
 }
 .brand-row, .topbar, .composer-bar, .form-actions, .approval-actions, .dock-tabs, .side-foot {
   display: flex;
@@ -161,7 +161,7 @@ button { cursor: pointer; }
   background: transparent;
 }
 .new-chat, .side-foot button, .icon-button, .text-button, .prompt, .ghost, .primary, .send, .file-row, .session, .modes button, .dock-tabs button, .crumb {
-  transition: background-color 180ms ease, color 180ms ease, transform 160ms var(--ease-enter), box-shadow 180ms ease, opacity 160ms ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-enter), box-shadow var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
 }
 .new-chat:active, .side-foot button:active, .icon-button:active, .text-button:active, .prompt:active, .ghost:not(:disabled):active, .primary:not(:disabled):active {
   transform: scale(0.97);
@@ -329,7 +329,7 @@ button { cursor: pointer; }
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  transition: padding-right 280ms var(--ease-enter);
+  transition: padding-right var(--dur-layout) var(--ease-standard);
 }
 .sidebar-right {
   min-width: 0;
@@ -504,9 +504,8 @@ button { cursor: pointer; }
   box-shadow: 0 0 0 0.5px var(--line);
   font-size: 13px;
 }
-.tool i { width: 7px; height: 7px; border-radius: 99px; background: var(--muted); transition: background-color 180ms ease; }
+.tool i { width: 7px; height: 7px; border-radius: 99px; background: var(--muted); transition: background-color var(--dur-fast) var(--ease-standard); }
 .message:not(.settled) .approval,
-.message:not(.settled) .tool { animation: rise 240ms var(--ease-enter); }
 .tool i[data-state="running"], .tool i[data-state="done"] { background: var(--accent); }
 .tool i[data-state="denied"] { background: var(--danger); }
 .tool em {
@@ -570,7 +569,7 @@ button { cursor: pointer; }
   border-radius: 20px;
   background: var(--panel);
   box-shadow: 0 0 0 0.5px var(--line), var(--shadow);
-  transition: box-shadow 180ms ease;
+  transition: box-shadow var(--dur-fast) var(--ease-standard);
 }
 .composer:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--line)), var(--shadow); }
 .composer textarea {
@@ -595,7 +594,7 @@ button { cursor: pointer; }
   border-radius: 10px;
   background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
-.mode-glider, .tab-glider {
+.tab-glider {
   position: absolute;
   top: 2px;
   bottom: 2px;
@@ -603,13 +602,9 @@ button { cursor: pointer; }
   border-radius: 8px;
   background: var(--panel);
   box-shadow: 0 1px 2px rgba(20, 20, 19, 0.06), 0 0 0 0.5px var(--line);
-  transition: transform 240ms var(--ease-enter);
+  transition: transform var(--dur-panel) var(--ease-enter);
 }
-html[data-theme="dark"] .mode-glider,
 html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
-.mode-glider { width: calc((100% - 4px) / 3); }
-.modes[data-mode="approve"] .mode-glider { transform: translateX(100%); }
-.modes[data-mode="auto"] .mode-glider { transform: translateX(200%); }
 .modes button, .dock-tabs button { position: relative; z-index: 1; }
 .modes button {
   height: 28px;
@@ -640,10 +635,9 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-ink);
-  transition: background-color 180ms ease, color 180ms ease, transform 160ms var(--ease-enter);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-enter);
 }
 .send:not(:disabled):hover { background: #cc5a36; }
-.send:not(:disabled):active { transform: scale(0.92); }
 .send svg rect { fill: currentColor; stroke: none; }
 .send:disabled {
   background: var(--bg-deep);
@@ -677,7 +671,7 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
   border-radius: 99px;
   background: var(--bg-deep);
   box-shadow: 0 0 0 0.5px var(--line);
-  transition: background-color 180ms ease, box-shadow 180ms ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
 .steps li[data-state="run"] i { background: var(--accent); box-shadow: none; }
 .steps li[data-state="done"] i { background: var(--ink); box-shadow: none; }
@@ -742,7 +736,7 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
 .folded .prose { margin-top: 8px; }
 .context-pane { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
 .meter { height: 4px; border-radius: 99px; background: var(--bg-deep); overflow: hidden; }
-.meter i { display: block; height: 100%; border-radius: inherit; background: var(--muted); transition: width 240ms var(--ease-enter); }
+.meter i { display: block; height: 100%; border-radius: inherit; background: var(--muted); transition: width var(--dur-panel) var(--ease-standard); }
 .meter i[data-hot="true"] { background: var(--accent); }
 .context-stat { margin: 0; font-size: 13px; }
 .blocks, .context-items { list-style: none; margin: 0; padding: 0; }
@@ -771,7 +765,7 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
 .context-items li[data-state="summary"] em { color: var(--accent); }
 
 .subpage { max-width: 720px; height: 100%; overflow: auto; padding: 48px 32px 64px; }
-.subpage, .home { animation: rise 280ms var(--ease-enter); }
+.subpage, .home { animation: rise var(--dur-page) var(--ease-enter); }
 .subpage h1 {
   margin: 0 0 8px;
   font-family: var(--serif-light);
@@ -802,7 +796,7 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
   background: var(--bg-deep);
   box-shadow: 0 0 0 0.5px var(--line);
 }
-.switch { transition: background-color 200ms ease, box-shadow 200ms ease; }
+.switch { transition: background-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard); }
 .switch i {
   position: absolute;
   top: 3px;
@@ -812,7 +806,7 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
   border-radius: 99px;
   background: var(--panel);
   box-shadow: 0 1px 2px rgba(20, 20, 19, 0.18);
-  transition: transform 280ms var(--ease-spring), width 160ms ease;
+  transition: transform var(--dur-panel) var(--ease-spring), width var(--dur-tap) var(--ease-standard);
 }
 .switch:active i { width: 23px; }
 .switch[aria-pressed="true"] { background: var(--accent); box-shadow: none; }
@@ -863,12 +857,6 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 280ms;
-  animation-timing-function: var(--ease-enter);
-}
-
 @media (max-width: 860px) {
   .work,
   .app[data-side="open"] .work,
@@ -888,13 +876,4 @@ html[data-theme="dark"] .tab-glider { box-shadow: 0 0 0 0.5px var(--line); }
   }
   .app[data-dock="open"] .composer-wrap { bottom: 264px; }
   .home h1, .subpage h1 { font-size: 32px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation: none !important;
-    transition: none !important;
-  }
-  ::view-transition-old(root),
-  ::view-transition-new(root) { animation: none !important; }
 }

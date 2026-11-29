@@ -701,7 +701,7 @@ body { font-size: 16px; }
   color: var(--muted);
   background: transparent;
   cursor: pointer;
-  transition: color 160ms ease, background-color 160ms ease;
+  transition: color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 .quick-icon b {
   font-size: 15px;
@@ -899,7 +899,7 @@ body { font-size: 16px; }
   height: 14px;
   opacity: 0;
   color: var(--accent);
-  transition: opacity 120ms ease, transform 120ms ease;
+  transition: opacity var(--dur-tap) var(--ease-standard), transform var(--dur-tap) var(--ease-enter);
 }
 .question-option:hover {
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
@@ -919,7 +919,8 @@ body { font-size: 16px; }
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 .question-option:active {
-  transform: translateX(2px) scale(0.995);
+  /* 缩放交给 motion.css 的 apple-press（独立 scale 属性），这里只保留右移 */
+  transform: translateX(2px);
 }
 .question-actions {
   display: flex;
@@ -1398,7 +1399,7 @@ html[data-theme] .row strong { font-size: 15.5px; }
   line-height: 1;
   color: rgba(0, 0, 0, 0.6);
   opacity: 0;
-  transition: opacity 120ms ease;
+  transition: opacity var(--dur-tap) var(--ease-standard);
   transform: translateY(-0.5px);
 }
 .tb-traffic .tl-close span { font-size: 11px; }
@@ -1477,7 +1478,7 @@ html[data-theme] .stats .stat-idle { font-size: 10px; letter-spacing: 0.08em; }
 html[data-theme] .stats .gauge { gap: 4px; }
 html[data-theme] .gauge-ring { width: 13px; height: 13px; transform: rotate(-90deg); }
 html[data-theme] .gauge-ring circle { fill: none; stroke: color-mix(in srgb, var(--ink) 15%, transparent); stroke-width: 2; }
-html[data-theme] .gauge-ring circle.on { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 300ms ease; }
+html[data-theme] .gauge-ring circle.on { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset var(--dur-page) var(--ease-standard); }
 html[data-theme] .stats .gauge b { font-size: 11px; }
 html[data-theme] .stats .gauge[data-hot="true"] b { color: var(--danger); }
 html[data-theme] .stats .gauge[data-hot="true"] .on { stroke: var(--danger); }
@@ -1805,7 +1806,7 @@ html[data-theme] .composer-bar .stats:focus-visible {
   line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 150ms, border-color 150ms, background 150ms;
+  transition: color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), background var(--dur-fast) var(--ease-standard);
 }
 .tool-open:hover {
   color: var(--ink);
@@ -1989,7 +1990,7 @@ textarea,
   font-size: 12px;
   line-height: 1.2;
   white-space: nowrap;
-  transition: opacity 140ms ease;
+  transition: opacity var(--dur-fast) var(--ease-standard);
 }
 .session:hover .session-time { opacity: 0; }
 
@@ -2259,7 +2260,7 @@ html[data-theme] .composer-bar .stats { padding: 0; }
   line-height: 1;
   text-align: center;
   color: var(--muted);
-  transition: color 180ms ease;
+  transition: color var(--dur-fast) var(--ease-standard);
 }
 .layout-switch[data-mode="chat"] .ls-label:first-of-type,
 .layout-switch[data-mode="editor"] .ls-label:last-of-type {
@@ -2274,7 +2275,7 @@ html[data-theme] .composer-bar .stats { padding: 0; }
   border-radius: 7px;
   background: color-mix(in srgb, var(--accent) 15%, transparent);
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 24%, transparent);
-  transition: transform 220ms var(--ease-enter);
+  transition: transform var(--dur-panel) var(--ease-enter);
 }
 .layout-switch[data-mode="editor"] .ls-knob {
   transform: translateX(100%);
@@ -2423,7 +2424,7 @@ html[data-theme] .composer-bar .stats { padding: 0; }
   height: 100%;
   border-radius: 99px;
   background: color-mix(in srgb, var(--accent) 62%, transparent);
-  transition: width 120ms linear;
+  transition: width var(--dur-tap) linear;
 }
 .depth-knob {
   position: absolute;
@@ -2773,7 +2774,7 @@ html[data-title-drag="true"] .tb-drag { -webkit-app-region: no-drag; }
   background: color-mix(in srgb, var(--ink) 3.5%, transparent);
   color: inherit;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition: background var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 .file-card:hover {
   background: color-mix(in srgb, var(--ink) 6%, transparent);
@@ -2876,6 +2877,15 @@ html[data-title-drag="true"] .tb-drag { -webkit-app-region: no-drag; }
   background: var(--panel);
   box-shadow: var(--shadow);
 }
+/* 卡片贴着列表底部时菜单朝上开，箭头跟着翻过来 */
+.file-card-menu[data-up="true"] {
+  top: auto;
+  bottom: calc(100% - 4px);
+}
+.file-card-more .file-card-open {
+  transition: transform 180ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.file-card-more[data-up="true"] .file-card-open { transform: rotate(180deg); }
 .file-card-menu button {
   width: 100%;
   padding: 8px 10px;
@@ -3284,7 +3294,7 @@ select option:checked {
   color: var(--muted);
   font-size: 14px;
   opacity: 0;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: opacity var(--dur-tap) var(--ease-standard), background-color var(--dur-tap) var(--ease-standard);
 }
 .ws-head-row:hover .ws-add,
 .ws-add:focus-visible {
@@ -3404,9 +3414,9 @@ select option:checked {
 }
 .docx-note { color: #e8e8e8; font-family: var(--sans); text-align: center; margin: 16px 0; }
 
-/* Markdown 代码块在浅色主题下也保持深底浅字 */
-.md-body pre { background: #1e1e1d; color: #e9e9e5; }
-.md-body pre code { color: inherit; background: none; }
+/* 代码块的底色 / 字色统一收在文件末尾的 --code-bg / --code-ink 变量里，
+   以前这里写死了 #1e1e1d + #e9e9e5，会和 .prose.md pre 的底色打架，
+   浅色主题下就变成浅底浅字。改配色请改那对变量。 */
 .md-body :not(pre) > code { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
 /* Word 页面按容器宽度排版，避免左右被裁 */
 .docx-view { align-items: stretch; }
@@ -3567,14 +3577,14 @@ select option:checked {
   font-family: var(--sans);
   font-size: 13.5px;
   line-height: 1;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background var(--dur-tap) var(--ease-standard), border-color var(--dur-tap) var(--ease-standard), color var(--dur-tap) var(--ease-standard);
 }
 .sess-new i {
   color: var(--muted);
   font-size: 14px;
   font-style: normal;
   line-height: 1;
-  transition: color 120ms ease;
+  transition: color var(--dur-tap) var(--ease-standard);
 }
 .sess-new:hover {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
@@ -3591,7 +3601,7 @@ select option:checked {
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background var(--dur-tap) var(--ease-standard), border-color var(--dur-tap) var(--ease-standard), color var(--dur-tap) var(--ease-standard);
 }
 .sess-ws svg {
   width: 14px;
@@ -3616,7 +3626,7 @@ select option:checked {
   border: 0.5px solid var(--line);
   border-radius: 10px;
   background: color-mix(in srgb, var(--ink) 4%, transparent);
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background var(--dur-tap) var(--ease-standard), border-color var(--dur-tap) var(--ease-standard);
 }
 .sess-search > .sess-search-icon {
   flex: none;
@@ -3940,7 +3950,7 @@ button {
   width: 52px;
   height: 30px;
   transform-origin: left center;
-  transition: width 240ms var(--ease-enter), height 240ms var(--ease-enter), background-color 150ms ease, box-shadow 150ms ease;
+  transition: width var(--dur-panel) var(--ease-enter), height var(--dur-panel) var(--ease-enter), background-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
   padding: 0;
   border: 0.5px solid var(--line);
   border-radius: 999px;
@@ -3948,7 +3958,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background-color 150ms ease, box-shadow 150ms ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
   -webkit-app-region: no-drag;
 }
 .titlebar .tb-traffic:hover {
@@ -3978,7 +3988,7 @@ button {
   border-radius: 50%;
   corner-shape: round;
   box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.2);
-  transition: transform 140ms ease;
+  transition: transform var(--dur-fast) var(--ease-enter);
 }
 .tb-traffic-toggle:hover .tb-dot-close { transform: translateY(-1px); }
 .tb-traffic-toggle:hover .tb-dot-min { transform: translateY(-1px); }
@@ -4098,7 +4108,7 @@ button {
   background: var(--sidebar);
   color: var(--muted);
   cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 .side-brand .side-panel-btn:hover {
   background: color-mix(in srgb, var(--ink) 7%, transparent);
@@ -4116,7 +4126,7 @@ button {
   border-radius: 999px;
   background: transparent;
   overflow: hidden;
-  transition: width 260ms var(--ease-enter), height 260ms var(--ease-enter), background-color 200ms ease, border-color 200ms ease, box-shadow 200ms ease;
+  transition: width var(--dur-panel) var(--ease-enter), height var(--dur-panel) var(--ease-enter), background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
 .titlebar .tb-traffic:hover { background: transparent; }
 .titlebar .tb-traffic[data-open="true"] {
@@ -4136,7 +4146,7 @@ button {
   gap: 8px;
   opacity: 1;
   transform: scale(1);
-  transition: opacity 120ms ease, transform 220ms var(--ease-enter);
+  transition: opacity var(--dur-tap) var(--ease-standard), transform var(--dur-panel) var(--ease-enter);
 }
 .titlebar .tb-traffic-toggle .tb-dot { width: 12px; height: 12px; }
 .titlebar .tb-traffic-toggle:hover .tb-dot { filter: brightness(1.08); }
@@ -4154,7 +4164,7 @@ button {
   opacity: 0;
   transform: scale(0.68);
   pointer-events: none;
-  transition: opacity 140ms ease, transform 240ms var(--ease-enter);
+  transition: opacity var(--dur-fast) var(--ease-standard), transform var(--dur-panel) var(--ease-enter);
 }
 .titlebar .tb-traffic[data-open="true"] .tb-traffic-actions {
   display: flex;
@@ -4442,7 +4452,7 @@ button {
 /* 字标对准左栏彩虹带的中轴：--wm-left 由 App 在布局/栏宽变化时量出来；展开窗口按钮时右让 */
 .titlebar .wordmark {
   left: var(--wm-left, 186px);
-  transition: left .18s ease;
+  transition: left var(--dur-fast) var(--ease-standard);
 }
 .titlebar:has(.tb-traffic[data-open="true"]) .wordmark {
   left: max(var(--wm-left, 186px), 196px);
@@ -4616,3 +4626,236 @@ html[data-theme] .tool-open,
 html[data-theme] .tool-detail {
   font-size: calc(14.5px * var(--reader-scale, 1));
 }
+
+/* 「再挂一个文件夹」那一排快捷入口：整颗做成一个胶囊，右边留一个只在悬停时露出来的 ×，
+   用于把不再关心的文件夹从这一排里去掉（已挂载的仍走侧栏的「拿掉这个文件夹」）。 */
+html[data-theme] .ws-pop .ws-recent {
+  gap: 6px;
+}
+html[data-theme] .ws-pop .ws-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding-right: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+html[data-theme] .ws-pop .ws-chip[data-current="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+html[data-theme] .ws-pop .ws-chip-label {
+  padding: 4px 4px 4px 9px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+}
+html[data-theme] .ws-pop .ws-chip[data-current="true"] .ws-chip-label {
+  color: var(--ink);
+}
+html[data-theme] .ws-pop .ws-chip-x {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 120ms var(--ease-enter);
+}
+html[data-theme] .ws-pop .ws-chip:hover .ws-chip-x,
+html[data-theme] .ws-pop .ws-chip-x:focus-visible {
+  opacity: 0.7;
+}
+html[data-theme] .ws-pop .ws-chip-x:hover {
+  opacity: 1;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+
+/* 文件树：每个根文件夹左侧一个折角，点它整块收起/展开；顶部一行「全部收起 / 全部展开」。
+   收起状态存在 localStorage 里，重开应用还是收着的。 */
+html[data-theme] .tree-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 4px 4px;
+}
+html[data-theme] .tree-foldall {
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+html[data-theme] .tree-foldall:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+html[data-theme] .tree-head .tree-fold {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+html[data-theme] .tree-head .tree-fold:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+html[data-theme] .tree-head .tree-fold .chevron {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+html[data-theme] .tree-root[data-folded="true"] .tree-head {
+  padding-bottom: 2px;
+}
+
+/* 版本与更新：下载进度条 + 发行说明 */
+.update-bar {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  overflow: hidden;
+}
+.update-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+.update-note {
+  margin-top: 5px;
+  max-height: 3.8em;
+  overflow: hidden;
+  font-size: 12.5px;
+  opacity: 0.7;
+}
+
+/* ---------- Markdown 代码块：配色跟主题走 + 右上角一键复制 ----------
+   以前 .prose.md pre 用 --bg-deep 当底色，但 .md-body pre 又写死了 #e9e9e5 当字色，
+   两者选择器优先级不一致，浅色主题下就成了「浅底 + 浅字」，整块代码看不见。
+   这里把底色和字色收进一对 CSS 变量，两个渲染入口（聊天正文 / 文档预览）共用。 */
+:root {
+  --code-bg: #f0eee6;
+  --code-ink: #24231f;
+  --code-line: hsla(0, 0%, 8%, 0.12);
+}
+html[data-theme="runlite"],
+html[data-theme="dark"] {
+  --code-bg: #1e1e1d;
+  --code-ink: #e9e9e5;
+  --code-line: hsla(0, 0%, 100%, 0.1);
+}
+
+html[data-theme] .prose.md pre,
+html[data-theme] .md-body pre {
+  background: var(--code-bg);
+  color: var(--code-ink);
+  box-shadow: inset 0 0 0 0.5px var(--code-line);
+}
+
+html[data-theme] .prose.md pre code,
+html[data-theme] .md-body pre code {
+  background: none;
+  color: inherit;
+}
+
+.md-code {
+  position: relative;
+}
+
+.prose.md .md-code > pre,
+.md-body .md-code > pre {
+  padding-right: 56px;
+}
+
+/* 复制按钮：方形图标按钮，图标用 mask 画（不往 DOMPurify 里塞 svg）。
+   常态是「复制」图标，点完 1.4 秒内换成对勾。 */
+.md-copy {
+  position: absolute;
+  /* 短代码块里跟卡片垂直居中；长代码块退到顶部 32px，别飘到正文中段 */
+  top: min(50%, 32px);
+  right: 8px;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0.5px solid var(--code-line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--code-bg) 80%, var(--ink) 10%);
+  color: var(--code-ink);
+  opacity: 0.62;
+  cursor: pointer;
+  transition: opacity 160ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)),
+    background 160ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)),
+    color 160ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+:root {
+  /* 图标用 mask 画：2.7 / 3.0 的粗描边 + 圆头圆角，分量接近 macOS 工具栏图标 */
+  --icon-copy: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDAwIiBzdHJva2Utd2lkdGg9IjIuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSI5IiB5PSI5IiB3aWR0aD0iMTMiIGhlaWdodD0iMTMiIHJ4PSIzIi8+PHBhdGggZD0iTTYgMTVINS41QTIuNSAyLjUgMCAwIDEgMyAxMi41VjUuNUEyLjUgMi41IDAgMCAxIDUuNSAzSDEyLjVBMi41IDIuNSAwIDAgMSAxNSA1LjVWNiIvPjwvc3ZnPg==");
+  --icon-check: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDAwIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBhdGggZD0iTTIwIDYuNUw5LjIgMTdMNCAxMS44Ii8+PC9zdmc+");
+}
+
+.md-copy-icon {
+  width: 15px;
+  height: 15px;
+  background: currentColor;
+  -webkit-mask: var(--icon-copy) center / contain no-repeat;
+  mask: var(--icon-copy) center / contain no-repeat;
+  transition: transform 160ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.md-code:hover .md-copy,
+.md-copy:focus-visible {
+  opacity: 1;
+}
+
+.md-copy:hover {
+  background: color-mix(in srgb, var(--code-bg) 58%, var(--ink) 18%);
+}
+
+.md-copy:active .md-copy-icon {
+  transform: scale(0.86);
+}
+
+.md-copy[data-copied="true"] {
+  opacity: 1;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.md-copy[data-copied="true"] .md-copy-icon {
+  -webkit-mask-image: var(--icon-check);
+  mask-image: var(--icon-check);
+}
+
+.md-copy[data-copied="error"] {
+  opacity: 1;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+}
+

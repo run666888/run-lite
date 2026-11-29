@@ -1,6 +1,6 @@
-import { useMemo } from "react";
+import { useCallback, useMemo, type MouseEvent } from "react";
 import DOMPurify from "dompurify";
-import { marked, type TokenizerAndRendererExtension } from "marked";
+import { marked, Renderer, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import katex from "katex";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -56,6 +56,54 @@ const mathInline: TokenizerAndRendererExtension = {
 
 marked.use({ extensions: [mathBlock, mathInline] });
 
+/**
+ * 代码块：包一层 .md-code，右上角挂「复制」按钮。
+ * 复制按钮点击后在容器上用事件委托处理（见 Markdown 组件），
+ * 这样按钮可以跟着一次性渲染出来的 HTML 走，不需要给每块代码注册 React 组件。
+ * 正文用 data-* 挂状态，避免和 React 的渲染节奏打架。
+ */
+const COPY_LABEL = "复制";
+const COPY_BUTTON = `<button type="button" class="md-copy" data-md-copy aria-label="${COPY_LABEL}这段代码" title="${COPY_LABEL}"><span class="md-copy-icon" aria-hidden="true"></span></button>`;
+const codeRenderer = new Renderer();
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+marked.use({
+  renderer: {
+    code(token: Tokens.Code) {
+      const body = codeRenderer.code(token);
+      const lang = (token.lang ?? "").trim().split(/\s+/)[0] ?? "";
+      return `<div class="md-code"${lang ? ` data-lang="${escapeAttr(lang)}"` : ""}>${COPY_BUTTON}${body}</div>`;
+    },
+  },
+});
+
+/** 剪贴板：优先异步 API，Electron 里偶尔不可用时退回 execCommand。 */
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.top = "-1000px";
+      area.style.opacity = "0";
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
 const MATH_PLACEHOLDER = /<span[^>]*\sdata-runlite-math="([^"]*)"[^>]*>\s*<\/span>/g;
 const KATEX_OPTS = { throwOnError: false, strict: false, trust: false } as const;
 
@@ -83,8 +131,25 @@ export function Markdown({ text }: { text: string }) {
     const raw = marked.parse(source, { gfm: true, breaks: true, async: false }) as string;
     return renderMath(DOMPurify.sanitize(raw, PURIFY));
   }, [text]);
+
+  const onCopyClick = useCallback(async (event: MouseEvent<HTMLDivElement>) => {
+    const button = (event.target as HTMLElement).closest<HTMLElement>("[data-md-copy]");
+    if (!button) return;
+    const code = button.closest(".md-code")?.querySelector("code");
+    const body = code?.textContent ?? "";
+    if (!body.trim()) return;
+    const ok = await writeClipboard(body);
+    // 按钮上不放文字：图标态由 data-copied 驱动（复制图标 → 对勾），文案只进 tooltip。
+    button.dataset.copied = ok ? "true" : "error";
+    button.title = ok ? "已复制" : "复制失败";
+    window.setTimeout(() => {
+      delete button.dataset.copied;
+      button.title = COPY_LABEL;
+    }, 1400);
+  }, []);
+
   return (
-    <div className="prose md">
+    <div className="prose md" onClick={(event) => void onCopyClick(event)}>
       <div className="md-body" dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );

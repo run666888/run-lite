@@ -46,7 +46,7 @@ export function WorkspacePicker({
   onChanged,
 }: {
   config: Config;
-  mode?: "switch" | "add" | "move";
+  mode?: "switch" | "add" | "move" | "default";
   startAt?: string;
   onMove?: (destination: string) => Promise<void>;
   onClose: () => void;
@@ -67,6 +67,29 @@ export function WorkspacePicker({
     setTyped(initial);
     setTarget(initial);
   }, [initial]);
+
+  // 「最近用过」里可能留着早就删掉的文件夹（面板上会一直显示，看着像没清干净）：
+  // 打开时逐个探一遍，只留下还真实存在的，顺手把 localStorage 也改成干净的。
+  useEffect(() => {
+    let cancel = false;
+    void (async () => {
+      const kept: string[] = [];
+      for (const item of recentWorkspaces()) {
+        try {
+          await listDirs(item);
+          kept.push(item);
+        } catch {
+          // 不在了，丢掉
+        }
+      }
+      if (cancel) return;
+      setRecent(kept);
+      localStorage.setItem(KEY, JSON.stringify(kept));
+    })();
+    return () => {
+      cancel = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancel = false;
@@ -101,6 +124,21 @@ export function WorkspacePicker({
 
   async function choose(destination: string) {
     if (busy) return;
+    if (mode === "default") {
+      setBusy(true);
+      setError("");
+      try {
+        const next = await saveConfig({ workspace: destination });
+        setRecent(rememberWorkspace(next.workspace));
+        onChanged(next);
+        onClose();
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "换不过去");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (mode === "move") {
       setBusy(true);
       setError("");
@@ -163,7 +201,7 @@ export function WorkspacePicker({
     <div className="ws-backdrop" role="presentation" onClick={onClose}>
       <div className="ws-pop" role="dialog" aria-modal="true" aria-label="选择工作区" onClick={(event) => event.stopPropagation()}>
         <header>
-          <strong>{mode === "add" ? "再挂一个文件夹" : mode === "move" ? "这个对话的文件放在哪" : "工作区"}</strong>
+          <strong>{mode === "add" ? "再挂一个文件夹" : mode === "move" ? "这个对话的文件放在哪" : mode === "default" ? "新对话默认放在哪个文件夹" : "工作区"}</strong>
           <div className="ws-head-acts">
             <button className="text-button" type="button" onClick={() => setCreating((value) => !value)}>
               新建文件夹
@@ -178,21 +216,48 @@ export function WorkspacePicker({
           // 最近用过的 + 已经挂上的文件夹，合成一排快捷入口；当前落点高亮。
           const quick = [...new Set([...recent, ...added])].filter(Boolean).slice(0, 10);
           if (!quick.length) return null;
+          const qqRoot = (config.qq?.workspace ?? "").replace(/[\\/]+$/, "");
+          const strip = (item: string) => item.replace(/[\\/]+$/, "");
+          const labelOf = (item: string) =>
+            qqRoot && (strip(item) === qqRoot || strip(item).toLowerCase().startsWith(`${qqRoot.toLowerCase()}\\`))
+              ? `QQ · ${shortPath(item)}`
+              : shortPath(item);
+          // 只从这一排里去掉，不动已挂载的文件夹（那个在侧栏里右键移除）。
+          function forget(item: string) {
+            if (added.some((entry) => same(entry, item))) {
+              setError("这个文件夹已经挂上了，要去掉请用侧栏里的「拿掉这个文件夹」。");
+              return;
+            }
+            const next = recent.filter((entry) => !same(entry, item));
+            setRecent(next);
+            localStorage.setItem(KEY, JSON.stringify(next));
+            setError("");
+          }
           return (
             <div className="ws-recent">
               {quick.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  data-current={same(item, target) ? "true" : "false"}
-                  title={item}
-                  onClick={() => {
-                    setTarget(item);
-                    setTyped(item);
-                  }}
-                >
-                  {shortPath(item)}
-                </button>
+                <span key={item} className="ws-chip" data-current={same(item, target) ? "true" : "false"}>
+                  <button
+                    type="button"
+                    className="ws-chip-label"
+                    title={item}
+                    onClick={() => {
+                      setTarget(item);
+                      setTyped(item);
+                    }}
+                  >
+                    {labelOf(item)}
+                  </button>
+                  <button
+                    type="button"
+                    className="ws-chip-x"
+                    title="从这一排里去掉"
+                    aria-label={`从最近使用里去掉 ${shortPath(item)}`}
+                    onClick={() => forget(item)}
+                  >
+                    ×
+                  </button>
+                </span>
               ))}
             </div>
           );
@@ -296,13 +361,17 @@ export function WorkspacePicker({
             {busy
               ? mode === "add"
                 ? "正在添加"
-                : mode === "move"
+                : mode === "default"
+                  ? "正在保存"
+                  : mode === "move"
                   ? "正在移动"
                   : "切换中"
               : mode === "add"
                 ? "把这个文件夹挂上"
-                : mode === "move"
-                  ? "把这个对话移到这里"
+                : mode === "default"
+                  ? "设为默认文件夹"
+                  : mode === "move"
+                    ? "把这个对话移到这里"
                   : target === config.workspace
                     ? "当前工作区"
                     : "用这个文件夹"}
