@@ -100,13 +100,29 @@ npm run package:dir
 
 发布一个新版本：
 
-1. 改 `package.json` 的 `version`（比如 0.1.4），顺手改 `desktop/package.json`。
-2. `npm run publish` —— 会先构建前端，再用 electron-builder 打 NSIS 包并上传到 GitHub Release（`RUN-LITE-Setup-x.y.z.exe`、`.blockmap`、`latest.yml`）。
-3. 需要 `GH_TOKEN` 环境变量，或者本机 gh 已经登录（electron-builder 会读 `GH_TOKEN`；`gh auth token` 可以直接喂给它）。
+```bash
+npm run release -- patch        # 补丁号 +1 再发布；minor / major / 0.2.0 同理
+npm run release                 # 用当前版本发布
+npm run release -- --verify     # 只校验线上 Release，不构建不打包
+```
+
+脚本（`scripts/release.mjs`）按顺序做四件事：bump `package.json` 与 `desktop/package.json` → 构建前端 → electron-builder 打 NSIS 包并上传 → 用 `gh` 校验 Release 资产（缺 `latest.yml` / `.blockmap` / exe 就补传，同名草稿 Release 清掉，还是草稿就放出去并设为 Latest）。凭据方面 `gh auth status` 登录过就行，脚本会把 `gh auth token` 喂给 electron-builder；也可以在环境里放 `GH_TOKEN`。
 
 已经装了 0.1.3 及以后版本的人，下次检查就能一键更新；**0.1.2 及更早的版本里没有更新模块**，那批用户需要手动装一次 0.1.3，之后才会自动收到后面的版本。
 
-更新源是公开仓库，客户端不携带任何 token；想换私有源或自己的服务器，把 `package.json` 里 `build.publish` 换成 `generic`（例如 `{"provider":"generic","url":"https://your.host/runlite/"}`）即可，记得同时把 `latest.yml` 传到那个地址。
+更新源是公开仓库，客户端不携带任何 token；想换私有源或自己的服务器，把 `package.json` 里 `build.publish` 换成 `generic`（例如 `{"provider":"generic","url":"https://your.host/runlite/"}`）即可，注意 `latest.yml`、`RUN-LITE-Setup-x.y.z.exe`、`.exe.blockmap` 三个文件都要传，而且旧版本的这三个文件别删——见下一节。
+
+### 差量下载的边界
+
+`electron-updater` 在 NSIS 上的差量规则是这样的：新版 blockmap 从本次 Release 下；旧版 blockmap 先找本地缓存（`%LOCALAPPDATA%\run-lite-updater\pending\current.blockmap`），找不到就按「把 URL 里的版本号替换成旧版」的规则去**上一个 Release** 取（`providers/Provider.js:24`），再拿本地缓存的旧安装包做 rsync 式补丁。所以：
+
+- **老 Release 的 `.exe.blockmap` 不要删**，删掉那批老用户只能全量下载（129 MB 变几个 MB 的差别）。
+- 只有「上一次也是应用内下载更新过来的」用户能吃到差量：手动下安装包重装过的，本地没有 `current.exe` / `current.blockmap` 对齐，第一次仍走全量，之后才有。
+- 差量校验不过（sha512 对不上）会自动回退全量下载，不会卡死——日志里是 `Cannot download differentially, fallback to full download`。
+
+### 代码签名
+
+目前没有证书：`electron-builder` 打包时打印 `no code signing certificate configured`，安装包和更新包都是「未知发布者」，SmartScreen 会拦一次。要签的话把 PFX 交给 electron-builder：环境变量 `CSC_LINK`（.pfx 路径或 base64）+ `CSC_KEY_PASSWORD`，或者改用 Azure Trusted Signing（`win.azureSignOptions`）。签完 `app-update.yml` 里会带 `publisherName`，客户端 `verifySignature` 才会真正校验发布者；现在这步是跳过的。
 
 ## 字体
 
@@ -204,7 +220,8 @@ member 号发斜杠命令会收到「这个号没有管理员权限。要改设�
 
 ## 查看器
 
-- Markdown：默认渲染预览，可切回源码编辑。
+- Markdown：默认渲染预览，可切回源码编辑。渲染走 `marked`（GFM 全开：表格、标题、链接、引用、分隔线、任务列表）+ DOMPurify 净化；代码块右上角有「复制」按钮。
+- 公式：`$...$` 行内、`$$...$$` 块级，KaTeX 排版（`shell/src/markdown.tsx`）。先渲染成占位符、净化后再回填，避免 MathML 被净化器改写；出错时显示红色源码而不是整段失败。正文里成对的美元符号（如价格）可能被误判成公式，需要时用反斜杠转义。
 - Word：.docx 直接排版预览，.doc 旧格式交给系统程序。
 - PDF：使用 Electron 内置 PDF 查看器。
 - 图片/视频/音频直接预览；PPTX/XLSX 交给系统程序。

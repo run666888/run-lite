@@ -20,7 +20,8 @@
     "setup": "npm install --prefix shell && npm install --prefix desktop",
     "package": "npm run build && electron-builder --win nsis",
     "package:dir": "npm run build && electron-builder --win dir",
-    "publish": "npm run build && electron-builder --win nsis --publish always"
+    "publish": "npm run build && electron-builder --win nsis --publish always",
+    "release": "node scripts/release.mjs"
   },
   "build": {
     "appId": "com.runlite.desktop",
