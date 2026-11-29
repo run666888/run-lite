@@ -1,7 +1,7 @@
 {
   "name": "arca-desktop",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "RUN-LITE 的桌面外壳：起本地运行时，用 Electron 窗口打开界面",
   "type": "module",
   "main": "main.mjs",
