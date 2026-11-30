@@ -24,16 +24,18 @@
     --ink: #1d1d1f;
     --gray: #6e6e73;
     --line: #d2d2d7;
+    --hair: rgba(0, 0, 0, .08);
     --blue: #0066cc;
     --btn: #0071e3;
     --btn-hover: #0077ed;
     --wash: #f5f5f7;
     --paper: #fbfbfd;
+    --night: #0b0b0c;
     --sans: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", Inter, "Noto Sans SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
     --mono: "SF Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
     --script: "RUN Script", "Segoe Script", "Ink Free", "Brush Script MT", "Lucida Handwriting", cursive;
     --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --nav: 52px;
+    --nav: 48px;
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; }
@@ -41,7 +43,7 @@
     margin: 0;
     background: #fff;
     color: var(--ink);
-    font: 400 17px/1.53 var(--sans);
+    font: 400 17px/1.47 var(--sans);
     font-synthesis: none;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
@@ -49,30 +51,32 @@
   a { color: var(--blue); text-decoration: none; }
   a:hover { text-decoration: underline; }
   :focus-visible { outline: 2px solid var(--btn); outline-offset: 3px; }
-  h1, h2, h3, .tag, .sub, .tile p, .col p, .spec p { text-wrap: pretty; }
+  h1, h2, h3, .sub, .lede { text-wrap: balance; }
+  p { text-wrap: pretty; }
   section, header { scroll-margin-top: var(--nav); }
 
   .nav {
     position: sticky;
     top: 0;
-    z-index: 20;
+    z-index: 30;
     height: var(--nav);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 max(22px, calc((100% - 1020px) / 2));
-    background: rgba(251, 251, 253, .94);
+    padding: 0 max(20px, calc((100% - 1080px) / 2));
+    background: rgba(251, 251, 253, .88);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
     border-bottom: 1px solid transparent;
+    transition: border-color 200ms var(--ease);
   }
-  .nav.is-stuck { border-bottom-color: rgba(0, 0, 0, .08); }
+  .nav.is-stuck { border-bottom-color: var(--hair); }
   .wordmark {
     display: inline-flex;
     align-items: baseline;
     font-family: var(--script);
     font-weight: 700;
-    font-size: 22px;
+    font-size: 21px;
     line-height: 1;
     letter-spacing: 0.01em;
     padding-right: 6px;
@@ -86,39 +90,39 @@
   .wordmark span { color: transparent; -webkit-text-fill-color: transparent; }
   .wordmark .wm-dash { margin: 0 1px; opacity: 0.75; }
   .wordmark:hover { text-decoration: none; }
-  .nav-links { display: flex; gap: 28px; }
+  .nav-links { display: flex; gap: 24px; }
   .nav-links a, .nav-end {
     color: var(--ink);
     font-size: 12px;
     font-weight: 400;
     letter-spacing: -.01em;
-    opacity: .8;
+    opacity: .78;
     text-decoration: none;
   }
   .nav-links a:hover, .nav-end:hover { opacity: 1; text-decoration: none; }
 
-  .hero { padding: 62px 22px 0; text-align: center; background: var(--paper); }
-  .hero-mark { font-size: clamp(64px, 9vw, 92px); padding-right: 10px; }
+  /* —— 首屏 —— */
+  .hero { padding: 76px 22px 56px; text-align: center; background: var(--paper); }
+  .hero-mark { font-size: clamp(60px, 8.4vw, 88px); padding-right: 10px; }
   .tag {
-    margin: 8px 0 0;
-    font-size: clamp(21px, 2.4vw, 28px);
+    margin: 12px 0 0;
+    font-size: clamp(24px, 2.8vw, 32px);
     font-weight: 600;
-    letter-spacing: -.015em;
-    line-height: 1.14;
+    letter-spacing: -.022em;
+    line-height: 1.12;
   }
   .lede {
-    max-width: 640px;
-    margin: 14px auto 0;
+    max-width: 620px;
+    margin: 16px auto 0;
     color: var(--gray);
     font-size: 19px;
-    font-weight: 400;
     line-height: 1.47;
   }
   .hero-links {
     display: flex;
     justify-content: center;
-    gap: 32px;
-    margin: 18px 0 0;
+    gap: 30px;
+    margin: 20px 0 0;
     font-size: 19px;
     line-height: 1.2;
   }
@@ -127,28 +131,31 @@
   .chev { display: inline-block; transition: transform 180ms var(--ease); }
   a:hover .chev { transform: translateX(2px); }
 
+  /* —— 产品落地：黑场 + 一台窗口 —— */
   .stage {
-    max-width: none;
-    margin: 56px -22px 0;
-    padding: 72px 22px 80px;
-    background: #5b8def;
+    padding: 92px 22px 108px;
+    background:
+      radial-gradient(1100px 520px at 50% -12%, rgba(0, 113, 227, .30), transparent 62%),
+      radial-gradient(700px 380px at 82% 8%, rgba(139, 92, 246, .14), transparent 66%),
+      var(--night);
+    overflow: hidden;
   }
   .stage-motion { transform-origin: center top; will-change: transform; }
   .window {
-    max-width: 980px;
-    margin-left: auto;
-    margin-right: auto;
-    border: 1px solid rgba(0, 0, 0, .08);
-    border-radius: 22px;
+    max-width: 1000px;
+    margin: 0 auto;
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 20px;
     overflow: hidden;
     background: #fff;
-    box-shadow: 0 40px 80px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .08);
+    box-shadow: 0 60px 120px rgba(0, 0, 0, .55), 0 2px 10px rgba(0, 0, 0, .4);
     text-align: left;
     font-size: 13px;
     line-height: 1.4;
+    color: var(--ink);
   }
   .titlebar {
-    height: 40px;
+    height: 38px;
     display: grid;
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
@@ -164,7 +171,7 @@
   .titlebar .mini {
     justify-self: center;
     font-family: var(--script);
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 700;
     background: linear-gradient(100deg, #5b8def, #e45fa0 55%, #7bd88f);
     -webkit-background-clip: text;
@@ -172,7 +179,7 @@
     color: transparent;
     -webkit-text-fill-color: transparent;
   }
-  .panes { display: grid; grid-template-columns: 196px 1fr 210px; min-height: 340px; }
+  .panes { display: grid; grid-template-columns: 200px 1fr 216px; min-height: 356px; }
   .side, .rail { background: #f5f5f7; padding: 16px 12px; }
   .rail { border-left: 1px solid #ececef; }
   .side { border-right: 1px solid #ececef; }
@@ -186,7 +193,7 @@
   .tool { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--gray); }
   .tool s { width: 14px; height: 14px; border-radius: 50%; background: #34c759; color: #fff; text-decoration: none; display: grid; place-items: center; font-size: 9px; }
   .meter { height: 6px; border-radius: 99px; background: #e6e6ea; overflow: hidden; margin: 8px; }
-  .meter span { display: block; width: 42%; height: 100%; background: #5b8def; }
+  .meter span { display: block; width: 42%; height: 100%; background: var(--btn); }
   .file { margin: 6px 8px; padding: 8px 10px; border-radius: 10px; background: #fff; border: 1px solid #ececef; font-size: 12px; }
   .file small { display: block; color: var(--gray); font-weight: 400; }
   .compose {
@@ -204,7 +211,7 @@
   .compose .plus {
     width: 22px; height: 22px; flex: none;
     border-radius: 50%;
-    background: #5b8def;
+    background: var(--btn);
     color: #fff;
     display: grid;
     place-items: center;
@@ -222,31 +229,58 @@
   .compose .mode { color: #3a3a3c; }
   .compose .hint2 { margin-left: auto; }
 
-  .band { padding: 140px 24px; text-align: center; }
+  /* —— 章节 —— */
+  .band { padding: 136px 22px; text-align: center; }
   .band h2 {
     margin: 0 auto;
-    max-width: 920px;
-    font-size: clamp(44px, 6vw, 64px);
+    max-width: 900px;
+    font-size: clamp(40px, 5.4vw, 60px);
     font-weight: 600;
     letter-spacing: -.028em;
-    line-height: 1.05;
+    line-height: 1.06;
   }
   .band .sub {
     margin: 18px auto 0;
-    max-width: 720px;
+    max-width: 700px;
     font-size: 21px;
     font-weight: 400;
     line-height: 1.45;
     color: var(--gray);
-    text-wrap: balance;
   }
+  .band.wash { background: var(--wash); }
   .band.dark { background: #000; color: #f5f5f7; }
   .band.dark .sub { color: #a1a1a6; }
-  .band.wash { background: var(--wash); }
+
+  /* 左右分栏：文字 + 一块产品细节 */
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .92fr);
+    gap: 84px;
+    align-items: start;
+    max-width: 1120px;
+    margin: 0 auto;
+    text-align: left;
+  }
+  .split.flip { grid-template-columns: minmax(0, .92fr) minmax(0, 1fr); }
+  .split.flip .copy { order: 2; }
+  .split .card, .split .phone { margin-top: 6px; }
+  .split h2 {
+    font-size: clamp(34px, 4.1vw, 48px);
+    letter-spacing: -.026em;
+    line-height: 1.07;
+    margin: 0;
+  }
+  .split .sub { margin: 16px 0 0; font-size: 19px; line-height: 1.47; }
+  .stack { margin: 34px 0 0; display: grid; }
+  .stack > div { padding: 20px 0; border-top: 1px solid var(--hair); }
+  .stack h3 { margin: 0 0 6px; font-size: 17px; font-weight: 600; letter-spacing: -.012em; }
+  .stack p { margin: 0; color: var(--gray); font-size: 15.5px; line-height: 1.5; }
+
+  /* 三列说明 */
   .points {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 64px;
+    gap: 60px;
     max-width: 1040px;
     margin: 72px auto 0;
     text-align: left;
@@ -254,130 +288,229 @@
   .points h3 { margin: 0 0 10px; font-size: 21px; font-weight: 600; letter-spacing: -.02em; }
   .points p { margin: 0; color: var(--gray); font-size: 17px; line-height: 1.47; }
   .band.dark .points p { color: #a1a1a6; }
+
+  /* 产品细节卡 */
+  .card {
+    background: #fff;
+    border: 1px solid #ececef;
+    border-radius: 20px;
+    box-shadow: 0 34px 70px rgba(0, 0, 0, .10), 0 2px 6px rgba(0, 0, 0, .04);
+    color: var(--ink);
+    text-align: left;
+  }
+  .justify { justify-self: center; width: 100%; max-width: 400px; }
+
+  .railcard { padding: 22px 18px; }
+  .railcard .k { margin: 0 6px 8px; }
+  .railcard .k + .rrow { margin-top: 0; }
+  .railcard .k:not(:first-child) { margin-top: 20px; }
+  .rrow { display: flex; align-items: center; gap: 9px; padding: 7px 6px; border-radius: 8px; font-size: 13px; color: #3a3a3c; }
+  .rrow.on { background: #f0f0f3; color: var(--ink); font-weight: 500; }
+  .rrow .tick {
+    width: 17px; height: 17px; flex: none; border-radius: 50%;
+    border: 1px solid #d2d2d7; color: var(--gray);
+    font-size: 10px; display: grid; place-items: center;
+  }
+  .rrow.on .tick { background: var(--btn); border-color: var(--btn); color: #fff; }
+  .frow { display: flex; align-items: center; gap: 8px; margin: 0 2px; padding: 9px 10px; border-radius: 10px; border: 1px solid #ececef; font-size: 13px; }
+  .frow small { margin-left: auto; color: var(--gray); font-size: 11px; }
+  .ficon { width: 20px; height: 20px; flex: none; border-radius: 5px; background: #eef1f6; color: #4a5568; font-size: 8px; font-weight: 600; display: grid; place-items: center; letter-spacing: .02em; }
+  .railcard .meter { margin: 8px 6px 4px; }
+  .urow { display: flex; justify-content: space-between; margin: 0 6px; color: var(--gray); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+  .diffcard { overflow: hidden; padding: 0; }
+  .card-top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid #ececef; background: #fafafc; font-size: 12px; color: var(--gray); }
+  .card-top .lights { transform: scale(.82); transform-origin: left center; }
+  .card-top .ok { margin-left: auto; color: #1e7b3c; font-weight: 500; }
+  .dlines { padding: 10px 0; font: 12.5px/1.9 var(--mono); }
+  .dl { display: flex; gap: 10px; padding: 1px 16px; white-space: nowrap; overflow: hidden; }
+  .dl span { width: 8px; flex: none; color: #9a9aa0; }
+  .dl code { overflow: hidden; text-overflow: ellipsis; }
+  .dl.del { background: #fdeeee; }
+  .dl.del span, .dl.del code { color: #b3261e; }
+  .dl.add { background: #eaf7ee; }
+  .dl.add span, .dl.add code { color: #1e7b3c; }
+  .dsnap { display: flex; justify-content: space-between; padding: 11px 16px; border-top: 1px solid #ececef; background: #fafafc; font: 11.5px/1 var(--mono); color: var(--gray); }
+  .dactions { display: flex; gap: 8px; padding: 14px 16px 16px; }
+  .dactions span {
+    padding: 7px 14px; border-radius: 999px; font-size: 13px; line-height: 1;
+  }
+  .b1 { background: var(--ink); color: #fff; }
+  .b2 { background: #f0f0f3; color: #3a3a3c; }
+
+  .menucard { max-width: 300px; width: 100%; padding: 7px; border-radius: 14px; margin: 44px auto 0; }
+  .mhead { margin: 0; padding: 8px 12px 7px; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--gray); border-bottom: 1px solid #ececef; }
+  .mrow { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 8px; font-size: 13px; color: #3a3a3c; }
+  .mrow:first-of-type { margin-top: 4px; }
+  .mrow em { margin-left: auto; font-style: normal; color: var(--gray); font-size: 11px; }
+  .mrow.on { background: var(--btn); color: #fff; }
+  .mrow.on em { color: rgba(255, 255, 255, .78); }
+  .mapp { width: 18px; height: 18px; flex: none; border-radius: 4px; background: #eef1f6; color: #4a5568; font-size: 9px; font-weight: 600; display: grid; place-items: center; }
+  .mrow.on .mapp { background: rgba(255, 255, 255, .22); color: #fff; }
+  .mapp.vs { background: #0f79c8; color: #fff; }
+  .mapp.wd { background: #2b579a; color: #fff; }
+
+  .rulecard {
+    max-width: 860px;
+    margin: 48px auto 0;
+    padding: 34px 38px 30px;
+    border-radius: 28px;
+    background: #141416;
+    border-color: rgba(255, 255, 255, .08);
+    box-shadow: 0 40px 80px rgba(0, 0, 0, .28);
+    color: #e8e8ed;
+  }
+  .rfile { display: flex; align-items: center; gap: 8px; font: 12px/1 var(--mono); color: #a1a1a6; }
+  .rfile::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #7bd88f; }
+  .rulecard pre {
+    margin: 18px 0 0;
+    font: 13px/1.85 var(--mono);
+    white-space: pre-wrap;
+    color: #d7d7dc;
+  }
+  .rulecard .fm { color: #8b8b92; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 999px; font-size: 12px; color: #c7c7cc; }
+  .chip i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .chip.always { color: #7bd88f; border-color: rgba(123, 216, 143, .34); }
+  .chip.auto { color: #f2a35e; border-color: rgba(242, 163, 94, .34); }
+  .chip.manual { color: #a1a1a6; }
+
+  /* 上下文：数字 + 收拢的方块 */
+  .dial { display: flex; align-items: center; justify-content: center; gap: 56px; margin: 56px auto 0; max-width: 900px; flex-wrap: wrap; }
+  .num { font-size: clamp(92px, 12vw, 148px); font-weight: 600; letter-spacing: -.05em; line-height: .9; font-variant-numeric: tabular-nums; }
+  .num span { font-size: .34em; letter-spacing: -.02em; margin-left: 2px; color: #a1a1a6; }
+  .dial-note { max-width: 280px; text-align: left; color: #a1a1a6; font-size: 15px; line-height: 1.5; }
   .blocks {
     display: flex;
     align-items: stretch;
     gap: 8px;
-    width: min(520px, 88%);
-    height: 72px;
-    margin: 56px auto 0;
+    width: min(560px, 90%);
+    height: 76px;
+    margin: 44px auto 0;
     padding: 10px;
     border-radius: 20px;
     background: #141414;
+    border: 1px solid rgba(255, 255, 255, .08);
   }
   .blocks i {
     flex: 1;
-    width: auto;
-    height: auto;
     border-radius: 12px;
     display: block;
-    transition: flex 780ms var(--ease), opacity 780ms var(--ease), background 780ms var(--ease);
+    background: #3a3a3c;
+    transition: flex 780ms var(--ease), opacity 780ms var(--ease);
   }
-  .blocks i:nth-child(1) { background: #5b8def; }
-  .blocks i:nth-child(2) { background: #e45fa0; }
-  .blocks i:nth-child(3) { background: #f2a35e; }
-  .band.in .blocks i:nth-child(1),
-  .band.in .blocks i:nth-child(2) { flex: 0.22; opacity: .45; }
-  .band.in .blocks i:last-child { flex: 1.8; background: #f5f5f7; }
-  .sync {
-    display: grid;
-    grid-template-columns: auto 1fr auto;
-    align-items: center;
-    gap: 16px;
-    max-width: 520px;
-    margin: 48px auto 0;
-    color: var(--gray);
+  .blocks .keep {
+    flex: 2.6;
+    border-radius: 12px;
+    background: #f5f5f7;
+    color: var(--ink);
     font-size: 12px;
     font-weight: 500;
-    letter-spacing: .04em;
+    letter-spacing: .01em;
+    display: grid;
+    place-items: center;
+    white-space: nowrap;
+    transition: flex 780ms var(--ease);
   }
-  .sync-track {
-    position: relative;
-    height: 28px;
-    border-radius: 999px;
-    background: var(--wash);
-    overflow: hidden;
-    container-type: inline-size;
-  }
-  .sync-track i {
-    position: absolute;
-    top: 4px;
-    left: 4px;
-    height: 20px;
-    padding: 0 10px;
-    border-radius: 999px;
-    background: #1d1d1f;
-    color: #fff;
-    font-style: normal;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0;
-    line-height: 20px;
-    animation: shuttle 4.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  }
-  @keyframes shuttle {
-    0%, 16% { transform: translateX(0); }
-    42%, 62% { transform: translateX(calc(100cqi - 100% - 12px)); }
-    86%, 100% { transform: translateX(0); }
-  }
+  .band.in .blocks i { flex: 0.2; opacity: .42; }
+  .band.in .blocks .keep { flex: 3.2; }
 
-  .tiles {
+  /* QQ：手机 */
+  .phone {
+    width: 268px;
+    border-radius: 40px;
+    background: #fff;
+    border: 9px solid #1d1d1f;
+    box-shadow: 0 50px 90px rgba(0, 0, 0, .18), 0 4px 12px rgba(0, 0, 0, .10);
+    justify-self: center;
+    overflow: hidden;
+  }
+  .pbar { display: flex; justify-content: space-between; padding: 12px 16px 10px; font-size: 11px; color: var(--gray); border-bottom: 1px solid #ececef; }
+  .pchat { display: grid; gap: 10px; padding: 16px 14px 22px; background: #f7f7f9; font-size: 12.5px; line-height: 1.45; }
+  .pmsg { padding: 8px 11px; border-radius: 14px; background: #fff; max-width: 92%; color: #3a3a3c; }
+  .pmsg.out { justify-self: end; background: var(--btn); color: #fff; }
+  .ptag { justify-self: start; padding: 6px 10px; border-radius: 8px; background: #eef1f6; color: #4a5568; font-size: 11px; }
+
+  /* 色面：语音与旁观 */
+  .faces {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 12px;
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 12px;
-    background: #fff;
+    max-width: 1320px;
+    margin: 44px auto 0;
+    text-align: left;
   }
-  .tile {
-    min-height: 500px;
-    padding: 48px 44px 46px;
+  .face {
+    min-height: 480px;
+    padding: 44px 44px 42px;
     border-radius: 28px;
-    background: var(--wash);
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
+    color: #fff;
+    transition: transform 420ms var(--ease);
   }
-  .tile.blue { background: #5b8def; color: #1d1d1f; }
-  .tile.violet { background: #8b5cf6; color: #1d1d1f; }
-  .tile.rose { background: #e45fa0; color: #1d1d1f; }
-  .tile.green { background: #5ec97a; color: #1d1d1f; }
-  .tile h3 { margin: 0; font-size: clamp(32px, 3.4vw, 48px); font-weight: 600; letter-spacing: -.028em; line-height: 1.07; }
-  .tile p { margin: 14px 0 0; font-size: 17px; line-height: 1.47; color: rgba(29, 29, 31, .72); max-width: 420px; }
+  .face:hover { transform: translateY(-3px); }
+  .face.blue { background: var(--btn); }
+  .face.ink { background: #101012; }
+  .face h3 { margin: 0; font-size: clamp(26px, 2.6vw, 34px); font-weight: 600; letter-spacing: -.024em; line-height: 1.12; }
+  .face p { margin: 12px 0 0; max-width: 420px; font-size: 16px; line-height: 1.5; color: rgba(255, 255, 255, .8); }
+  .face .viz { flex: 1; display: grid; place-items: center; padding-bottom: 26px; }
+  .wave { display: flex; align-items: center; gap: 7px; height: 96px; }
+  .wave i { width: 7px; border-radius: 4px; background: rgba(255, 255, 255, .9); transform-origin: center; animation: wave 4.2s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+  .wave i:nth-child(odd) { animation-delay: .3s; }
+  .wave i:nth-child(3n) { animation-delay: .6s; }
+  @keyframes wave { 0%, 100% { height: 16px; } 30% { height: 74px; } 60% { height: 30px; } }
+  .eye-phone {
+    width: 132px; height: 214px; border-radius: 24px;
+    border: 5px solid rgba(255, 255, 255, .9);
+    display: grid; place-items: center;
+  }
+  .eye-phone svg { width: 46px; height: 46px; fill: none; stroke: #fff; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 
-  .specs { background: #fff; padding: 120px 22px 128px; }
+  /* 模型与权限：安静的白卡 */
+  .quiet { max-width: 1120px; margin: 0 auto; }
+  .quiet .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 54px 72px; margin-top: 56px; text-align: left; }
+  .quiet .cell { border-top: 1px solid var(--line); padding-top: 26px; }
+  .quiet h3 { margin: 0; font-size: clamp(24px, 2.3vw, 29px); font-weight: 600; letter-spacing: -.022em; line-height: 1.15; }
+  .quiet p { margin: 10px 0 0; max-width: 470px; color: var(--gray); font-size: 16.5px; line-height: 1.5; }
+
+  /* 规格表 */
+  .specs { background: #fff; padding: 128px 22px 136px; }
   .specs h2 {
-    margin: 0 auto 8px;
+    margin: 0 auto;
     max-width: 860px;
     text-align: center;
-    font-size: clamp(32px, 4vw, 48px);
+    font-size: clamp(34px, 4vw, 46px);
     font-weight: 600;
-    letter-spacing: -.022em;
+    letter-spacing: -.024em;
   }
-  .sheet { max-width: 860px; margin: 36px auto 0; }
+  .sheet { max-width: 860px; margin: 44px auto 0; }
   .spec {
     display: grid;
-    grid-template-columns: 160px 1fr;
-    gap: 24px;
-    padding: 28px 0;
+    grid-template-columns: 168px 1fr;
+    gap: 28px;
+    padding: 26px 0;
     border-top: 1px solid var(--line);
   }
   .spec:last-child { border-bottom: 1px solid var(--line); }
   .spec h3 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
-  .spec p { margin: 0; color: var(--gray); font-size: 17px; line-height: 1.47; }
+  .spec p { margin: 0; color: var(--gray); font-size: 16.5px; line-height: 1.5; }
+  .spec code { font: 15px/1.4 var(--mono); }
 
-  .download { background: var(--wash); padding: 96px 22px 28px; text-align: center; }
-  .download h2 { margin: 0; font-size: clamp(40px, 5vw, 56px); font-weight: 600; letter-spacing: -.022em; line-height: 1.08; }
+  /* 下载 */
+  .download { background: var(--wash); padding: 112px 22px 30px; text-align: center; }
+  .download h2 { margin: 0; font-size: clamp(38px, 4.6vw, 52px); font-weight: 600; letter-spacing: -.026em; line-height: 1.08; }
   .download .sub { margin: 14px auto 0; max-width: 640px; font-size: 21px; color: var(--gray); line-height: 1.4; }
-  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 860px; margin: 40px auto 0; text-align: left; }
-  .col { background: #fff; border-radius: 22px; padding: 36px 32px 32px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 880px; margin: 44px auto 0; text-align: left; }
+  .col { background: #fff; border: 1px solid #ececef; border-radius: 22px; padding: 36px 32px 32px; }
   .col h3 { margin: 0 0 8px; font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
-  .col p { margin: 0; color: var(--gray); font-size: 17px; line-height: 1.47; min-height: 96px; }
+  .col p { margin: 0; color: var(--gray); font-size: 16.5px; line-height: 1.5; min-height: 100px; }
   .pill {
     display: inline-flex;
     align-items: center;
-    margin-top: 20px;
+    margin-top: 22px;
     padding: 11px 22px;
     border-radius: 980px;
     background: var(--btn);
@@ -385,42 +518,41 @@
     font-size: 17px;
     line-height: 1.2;
     text-decoration: none;
+    transition: background 200ms var(--ease), transform 120ms var(--ease);
   }
   .pill:hover { background: var(--btn-hover); text-decoration: none; }
   .pill:active { transform: scale(.97); }
-  .textlink {
-    display: inline-flex;
-    align-items: center;
-    margin-top: 22px;
-    color: var(--blue);
-    font-size: 19px;
-    line-height: 1.2;
-    text-decoration: none;
-  }
+  .textlink { display: inline-flex; align-items: center; margin-top: 22px; color: var(--blue); font-size: 19px; line-height: 1.2; text-decoration: none; }
   .textlink:hover { text-decoration: underline; }
-  .fine { max-width: 860px; margin: 22px auto 0; color: var(--gray); font-size: 12px; line-height: 1.45; text-align: left; }
-  .source { padding: 8px 22px 80px; background: var(--wash); }
+  .fine { max-width: 880px; margin: 24px auto 0; color: var(--gray); font-size: 12px; line-height: 1.5; text-align: left; }
+  .source { padding: 8px 22px 88px; background: var(--wash); }
   .source pre {
-    max-width: 860px;
+    max-width: 880px;
     margin: 0 auto;
-    padding: 22px 24px;
+    padding: 24px 26px;
     border-radius: 18px;
     background: #fff;
     color: var(--ink);
-    font: 13px/1.7 var(--mono);
+    font: 13px/1.75 var(--mono);
     overflow: auto;
   }
   .source .c { color: var(--gray); }
-  footer { background: var(--wash); color: var(--gray); padding: 0 22px 48px; font-size: 12px; line-height: 1.45; }
+  footer { background: var(--wash); color: var(--gray); padding: 0 22px 52px; font-size: 12px; line-height: 1.5; }
   .foot { max-width: 980px; margin: 0 auto; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 18px; }
   footer a { color: var(--gray); }
+
+  /* —— 进入动效 —— */
   .js .band h2,
   .js .band .sub,
   .js .points > div,
-  .js .tile,
+  .js .stack > div,
+  .js .card,
+  .js .face,
+  .js .num,
+  .js .dial-note,
   .js .spec,
   .js .specs h2,
-  .js .chat > * {
+  .js .stage .chat > * {
     opacity: 0;
     transform: translateY(22px);
     transition: opacity 680ms var(--ease), transform 680ms var(--ease);
@@ -428,49 +560,80 @@
   .js .band.in h2,
   .js .band.in .sub,
   .js .band.in .points > div,
-  .js .tile.in,
-  .js .spec.in,
+  .js .band.in .stack > div,
+  .js .band.in .card,
+  .js .band.in .face,
+  .js .band.in .num,
+  .js .band.in .dial-note,
+  .js .band.in .spec,
+  .js .band.in .specs h2,
   .js .specs.in h2,
+  .js .specs.in .spec,
   .js .stage.in .chat > * {
     opacity: 1;
     transform: none;
   }
   .js .band.in .sub { transition-delay: 70ms; }
+  .js .band.in .card { transition-delay: 110ms; }
+  .js .band.in .stack > div:nth-child(2) { transition-delay: 110ms; }
+  .js .band.in .stack > div:nth-child(3) { transition-delay: 190ms; }
   .js .points > div:nth-child(2),
   .js .stage.in .chat > :nth-child(2) { transition-delay: 110ms; }
   .js .points > div:nth-child(3),
   .js .stage.in .chat > :nth-child(3) { transition-delay: 190ms; }
-  .js .tile.in:hover { transform: translateY(-3px); }
+  .js .band.in .face:nth-child(2) { transition-delay: 110ms; }
+  .js .band.in .dial-note { transition-delay: 190ms; }
   .rise { opacity: 0; transform: translateY(16px); animation: rise 700ms var(--ease) forwards; }
   .d1 { animation-delay: 60ms; }
   .d2 { animation-delay: 140ms; }
   .d3 { animation-delay: 220ms; }
   @keyframes rise { to { opacity: 1; transform: none; } }
+
+  @media (max-width: 980px) {
+    .split, .split.flip { grid-template-columns: 1fr; gap: 40px; text-align: center; }
+    .split.flip .copy { order: 0; }
+    .split h2 { font-size: clamp(32px, 6vw, 42px); }
+    .stack { text-align: left; max-width: 560px; margin: 32px auto 0; }
+    .split .card { max-width: 440px; margin: 0 auto; }
+    .stack { margin-left: auto; margin-right: auto; }
+    .split .sub { margin-left: auto; margin-right: auto; max-width: 560px; }
+  }
   @media (max-width: 760px) {
     .nav-links { display: none; }
-    .panes { grid-template-columns: 1fr; }
+    .hero { padding-top: 54px; }
+    .hero-mark { font-size: clamp(40px, 12.4vw, 64px); padding-right: 6px; }
+    .stage { padding: 56px 16px 64px; }
+    .panes { grid-template-columns: 1fr; min-height: 0; }
     .side, .rail { display: none; }
-    .tiles, .cols, .points { grid-template-columns: 1fr; }
-    .spec { grid-template-columns: 1fr; gap: 6px; }
-    .tile { min-height: 0; padding: 28px 24px; }
-    .band { padding: 80px 22px; }
-    .tile { min-height: 280px; padding: 32px 24px; border-radius: 22px; }
-    .points { gap: 28px; margin-top: 40px; }
-    .hero-mark { font-size: clamp(36px, 12.4vw, 64px); padding-right: 6px; }
-    .nav .wordmark { font-size: 20px; }
+    .band { padding: 84px 20px; }
+    .band h2 { font-size: clamp(31px, 8.8vw, 40px); letter-spacing: -.024em; }
+    .band .sub { font-size: 18px; }
+    .points { grid-template-columns: 1fr; gap: 32px; margin-top: 44px; }
+    .rulecard { padding: 26px 22px 22px; border-radius: 22px; }
+    .rulecard pre { font-size: 12px; }
+    .faces { grid-template-columns: 1fr; }
+    .face { min-height: 420px; padding: 34px 30px; }
+    .quiet .grid { grid-template-columns: 1fr; gap: 30px; }
+    .spec { grid-template-columns: 1fr; gap: 6px; padding: 22px 0; }
+    .dial { gap: 24px; margin-top: 40px; }
+    .dial-note { max-width: 320px; text-align: center; }
+    .cols { grid-template-columns: 1fr; }
     .col p { min-height: 0; }
+    .phone { width: 232px; }
+    .specs { padding: 88px 20px 96px; }
+    .download { padding: 84px 20px 26px; }
   }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
     .rise { animation: none; opacity: 1; transform: none; }
-    .chev, .pill, .blocks i, .sync-track i, .tile { transition: none; animation: none; }
-    .js .band h2, .js .band .sub, .js .points > div, .js .tile, .js .spec, .js .specs h2, .js .chat > * {
+    .chev, .pill, .face, .quiet .cell, .blocks i, .blocks .keep { transition: none; }
+    .wave i { animation: none; height: 46px; }
+    .js .band h2, .js .band .sub, .js .points > div, .js .stack > div, .js .card,
+    .js .face, .js .num, .js .dial-note, .js .spec, .js .specs h2, .js .stage .chat > * {
       opacity: 1; transform: none; transition: none;
     }
-    .band.in .blocks i { flex: 1; opacity: 1; }
-    .band.in .blocks i:nth-child(1) { background: #5b8def; }
-    .band.in .blocks i:nth-child(2) { background: #e45fa0; }
-    .band.in .blocks i:last-child { background: #f2a35e; }
+    .blocks i, .band.in .blocks i { flex: 1; opacity: 1; background: #3a3a3c; }
+    .blocks .keep, .band.in .blocks .keep { flex: 2.6; }
   }
 </style>
 </head>
@@ -478,14 +641,13 @@
 <nav class="nav" id="nav">
   <a class="wordmark" href="#top" aria-label="RUN-LITE"><span>RUN</span><span class="wm-dash">-</span><span>LITE</span></a>
   <div class="nav-links">
-    <a href="#overview">概览</a>
     <a href="#window">窗口</a>
     <a href="#edit">编辑</a>
     <a href="#local">工作区</a>
+    <a href="#rules">规则</a>
     <a href="#context">上下文</a>
     <a href="#qq">QQ</a>
     <a href="#voice">语音</a>
-    <a href="#download">下载</a>
   </div>
   <a class="nav-end" href="https://github.com/run666888/run-lite/releases/latest">下载</a>
 </nav>
@@ -498,9 +660,11 @@
     <a href="#download">下载 <span class="chev">›</span></a>
     <a href="#window">进一步了解 <span class="chev">›</span></a>
   </p>
-  <div class="stage rise d3">
-    <div class="stage-motion">
-    <div class="window" role="img" aria-label="RUN-LITE 窗口：左侧会话，中间对话，右侧计划、文件和上下文">
+</header>
+
+<section class="stage" id="stage" aria-label="RUN-LITE 窗口">
+  <div class="stage-motion">
+    <div class="window" role="img" aria-label="左侧会话，中间对话，右侧计划、文件和上下文">
       <div class="titlebar">
         <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="mini">RUN-LITE</span>
@@ -537,44 +701,78 @@
         </aside>
       </div>
     </div>
-    </div>
   </div>
-</header>
+</section>
 
 <section class="band" id="window">
-  <h2>一个窗口。<br />会话、对话、文件。</h2>
-  <p class="sub">左边是会话和工作区。中间是对话，也可以换成编辑器。右边放着计划、刚碰过的文件、上下文、子智能体和用量。模型调用、工具执行和文件读写都在本机完成。</p>
-  <div class="points">
-    <div>
-      <h3>会话按文件夹归类</h3>
-      <p>新建会话会带上当前工作区。同一个文件夹不会因为大小写或斜杠不同，在侧栏裂成两栏。</p>
+  <div class="split">
+    <div class="copy">
+      <h2>一个窗口。<br />会话、对话、文件。</h2>
+      <p class="sub">左边是会话和工作区。中间是对话，也可以换成编辑器。右边放着计划、刚碰过的文件、上下文、子智能体和用量。模型调用、工具执行和文件读写都在本机完成。</p>
+      <div class="stack">
+        <div>
+          <h3>会话按文件夹归类</h3>
+          <p>新建会话会带上当前工作区。同一个文件夹不会因为大小写或斜杠不同，在侧栏裂成两栏。</p>
+        </div>
+        <div>
+          <h3>对话里能看见工具</h3>
+          <p>思考、命令、搜索和写入按时间排在正文旁边。停在某一步时，界面会停下来等你点头。</p>
+        </div>
+        <div>
+          <h3>编辑器就在旁边</h3>
+          <p>Markdown、Word、PDF、图片和音视频可以直接预览。代码用编辑器打开，改完就写回那个文件。</p>
+        </div>
+      </div>
     </div>
-    <div>
-      <h3>对话里能看见工具</h3>
-      <p>思考、命令、搜索和写入按时间排在正文旁边。停在某一步时，界面会停下来等你点头。</p>
-    </div>
-    <div>
-      <h3>编辑器就在旁边</h3>
-      <p>Markdown、Word、PDF、图片和音视频可以直接预览。代码用编辑器打开，改完就写回那个文件。</p>
+    <div class="card railcard justify">
+      <p class="k">计划</p>
+      <div class="rrow on"><span class="tick">1</span>把 README 的安装步骤改短</div>
+      <div class="rrow"><span class="tick">2</span>跑一次 typecheck</div>
+      <div class="rrow"><span class="tick">3</span>等你确认再写盘</div>
+      <p class="k">文件</p>
+      <div class="frow"><span class="ficon">MD</span>README.md<small>arca</small></div>
+      <div class="frow" style="margin-top:6px"><span class="ficon">TS</span>server.mjs<small>runtime</small></div>
+      <p class="k">上下文</p>
+      <div class="meter"><span></span></div>
+      <p class="k">用量</p>
+      <div class="urow"><span>939.1k tok</span><span>¥0.2410</span></div>
     </div>
   </div>
 </section>
 
 <section class="band wash" id="edit">
-  <h2>改一行，<br />也留一条退路。</h2>
-  <p class="sub">一轮里第一次动某个文件之前，先把原文留在 data/edits。整轮可以留下，也可以退回动手之前。写盘先写临时文件再换名，断电不会只留下半个文件。</p>
-  <div class="points">
-    <div>
-      <h3>改哪一句，你说</h3>
-      <p>选中一段直接说要怎么改；没有选中，就在光标处续写，不把整段重写。改完的语法错误会随下一次消息一起带上，不用自己复制。</p>
+  <div class="split flip">
+    <div class="card diffcard">
+      <div class="card-top">
+        <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>src/motion.ts</span>
+        <span class="ok">这一轮 · 已写盘</span>
+      </div>
+      <div class="dlines">
+        <div class="dl del"><span>−</span><code>const step = 1.0;</code></div>
+        <div class="dl add"><span>+</span><code>const step = Math.min(1, dt / 16);</code></div>
+        <div class="dl"><span> </span><code>requestAnimationFrame(tick);</code></div>
+      </div>
+      <div class="dsnap"><span>data/edits/s-2041/motion.ts</span><span>2.1 KB</span></div>
+      <div class="dactions"><span class="b1">留这一版</span><span class="b2">丢，回到动手之前</span></div>
     </div>
-    <div>
-      <h3>留，还是丢</h3>
-      <p>「留」留下这一轮的结果，「丢」回到动手之前。两分钟内的多次修改合成一版，单个文件超过 2MB 就不留快照。</p>
-    </div>
-    <div>
-      <h3>验收只跑检查</h3>
-      <p>写完自动跑 typecheck 或 lint，只认白名单里的命令，两分钟超时，输出截在上限内。它不会变成一条任意 shell。</p>
+    <div class="copy">
+      <h2>改一行，<br />也留一条退路。</h2>
+      <p class="sub">一轮里第一次动某个文件之前，先把原文留在 data/edits。整轮可以留下，也可以退回动手之前。写盘先写临时文件再换名，断电不会只留下半个文件。</p>
+      <div class="stack">
+        <div>
+          <h3>改哪一句，你说</h3>
+          <p>选中一段直接说要怎么改；没有选中，就在光标处续写，不把整段重写。改完的语法错误会随下一次消息一起带上。</p>
+        </div>
+        <div>
+          <h3>留，还是丢</h3>
+          <p>「留」留下这一轮的结果，「丢」回到动手之前。两分钟内的多次修改合成一版，单个文件超过 2MB 就不留快照。</p>
+        </div>
+        <div>
+          <h3>验收只跑检查</h3>
+          <p>写完自动跑 typecheck 或 lint，只认白名单里的命令，两分钟超时。它不会变成一条任意 shell。</p>
+        </div>
+      </div>
     </div>
   </div>
 </section>
@@ -582,6 +780,13 @@
 <section class="band" id="local">
   <h2>工作区就是一个文件夹。</h2>
   <p class="sub">Agent 只在你交给它的目录里读、写、搜索、跑命令。目录不存在时不会硬建。对话也可以挪到另一个文件夹，文件夹被删了会在分组上标出来。</p>
+  <div class="card menucard">
+    <p class="mhead">打开方式</p>
+    <div class="mrow on"><span class="mapp vs">VS</span>Visual Studio Code<em>默认</em></div>
+    <div class="mrow"><span class="mapp">CU</span>Cursor</div>
+    <div class="mrow"><span class="mapp wd">W</span>Word</div>
+    <div class="mrow"><span class="mapp">EX</span>在资源管理器中显示</div>
+  </div>
   <div class="points">
     <div>
       <h3>项目记忆</h3>
@@ -601,14 +806,28 @@
 <section class="band wash" id="rules">
   <h2>规矩写在仓库里，<br />它每次都照做。</h2>
   <p class="sub">项目根上的 .arca/ 放规则、记忆和钩子。规则按文件对得上才附上，记忆只追加，钩子在你改完文件之后跑。</p>
+  <div class="card rulecard">
+    <div class="rfile">.arca/rules/git.md</div>
+    <pre><span class="fm">---
+apply: always
+---</span>
+提交前先跑 git status。
+不把 .env、密钥和日志带进提交。
+改完 README，同步 docs/ 里那份。</pre>
+    <div class="chips">
+      <span class="chip always"><i></i>always · 每次都带</span>
+      <span class="chip auto"><i></i>auto · 对上文件才带</span>
+      <span class="chip manual"><i></i>manual · 只给目录</span>
+    </div>
+  </div>
   <div class="points">
     <div>
       <h3>规则分三档</h3>
-      <p>rules/*.md 的头部写 apply：always 每次都带，auto 这次提到的文件对得上才带，manual 只留一份目录让模型自己决定读。总长先截断，不挤掉别的。</p>
+      <p>rules/*.md 的头部写 apply。总长先截断，先截规则再截记忆，不挤掉别的。</p>
     </div>
     <div>
       <h3>记忆只追加</h3>
-      <p>/记住 把一句话写进 .arca/MEMORY.md，带日期。AGENTS.md 和 MEMORY.md 沿目录往上都读，越靠近工作区的越靠后。</p>
+      <p>/记住 把一句话写进 .arca/MEMORY.md，带日期。沿目录往上都读，越靠近工作区的越靠后。</p>
     </div>
     <div>
       <h3>改完跑钩子</h3>
@@ -620,7 +839,11 @@
 <section class="band dark" id="context">
   <h2>上下文满了，<br />它自己收。</h2>
   <p class="sub">百分比按看得见的内容来算：系统提示、工具定义、摘要和工具结果都算进去。本地引擎到 92% 时，把最老的一段收成摘要，最近四条和当前问题留着。原文还能展开找回。</p>
-  <div class="blocks" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="dial">
+    <div class="num" aria-hidden="true">92<span>%</span></div>
+    <p class="dial-note">本地引擎在 92% 触发压缩。切到 bili 之后，面板改用它自己的 contextTokens，尺子和它一致。</p>
+  </div>
+  <div class="blocks" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><span class="keep">最近四条 · 当前问题</span></div>
   <div class="points">
     <div>
       <h3>两种引擎</h3>
@@ -638,61 +861,84 @@
 </section>
 
 <section class="band" id="qq">
-  <h2>桌面和 QQ，<br />是同一段对话。</h2>
-  <p class="sub">通过 NapCat 的 OneBot 接口收发，不另装依赖。一个会话只有一条事件流：QQ 里跑起来的回合，桌面会实时看到思考、工具和正文；桌面发出的消息，先在 QQ 里出现一条带「【桌面】」的简报。</p>
-  <div class="sync" aria-hidden="true"><span>桌面</span><span class="sync-track"><i>同一段对话</i></span><span>QQ</span></div>
-  <div class="points">
-    <div>
-      <h3>谁能说话</h3>
-      <p>白名单之外的号不会开回合。名单里的号默认是成员，各自一个目录。写进管理员栏的号免审批，也能发管理命令。</p>
+  <div class="split">
+    <div class="copy">
+      <h2>桌面和 QQ，<br />是同一段对话。</h2>
+      <p class="sub">通过 NapCat 的 OneBot 接口收发，不另装依赖。一个会话只有一条事件流：QQ 里跑起来的回合，桌面会实时看到思考、工具和正文。</p>
+      <div class="stack">
+        <div>
+          <h3>谁能说话</h3>
+          <p>白名单之外的号不会开回合。名单里的号默认是成员，各自一个目录。写进管理员栏的号免审批，也能发管理命令。</p>
+        </div>
+        <div>
+          <h3>手机上不用等卡片</h3>
+          <p>批准模式下，需要拍板的步骤会推一条消息。关掉之后，在 QQ 里回 1 允许、回 2 拒绝。</p>
+        </div>
+        <div>
+          <h3>管理员命令</h3>
+          <p>/help、/model、/drive、/engine、/approve、/allow、/role、/qq。用量按桌面入口和 QQ 通道分开记。</p>
+        </div>
+      </div>
     </div>
-    <div>
-      <h3>手机上不用等卡片</h3>
-      <p>批准模式下，需要拍板的步骤会推一条消息。完全允许开着时直接执行。关掉之后，在 QQ 里回 1 允许、回 2 拒绝。</p>
-    </div>
-    <div>
-      <h3>管理员命令</h3>
-      <p>/help、/model、/drive、/engine、/approve、/allow、/role、/qq。成员发斜杠命令会被告知没有权限。用量按桌面入口和 QQ 通道分开记。</p>
+    <div class="phone">
+      <div class="pbar"><span>QQ</span><span>RUN-LITE</span></div>
+      <div class="pchat">
+        <div class="pmsg">在吗，帮我把 README 的安装步骤改短一点</div>
+        <div class="ptag">【桌面】正在改 arca/README.md</div>
+        <div class="pmsg out">改好了，三处。要留这一版吗？</div>
+        <div class="pmsg">留。顺便跑一下 typecheck</div>
+        <div class="ptag">【桌面】typecheck 通过</div>
+      </div>
     </div>
   </div>
 </section>
 
-<section class="band wash" id="voice">
+<section class="band" id="voice">
   <h2>不用一直打字，<br />也不用凑到同一块屏幕前。</h2>
   <p class="sub">麦克风用系统自带的语音识别，回话可以读出来。旁观链接把这一轮放到同一局域网的另一台设备上，只能看，不能动。</p>
-  <div class="points">
-    <div>
-      <h3>说话变文字</h3>
-      <p>点一下麦克风开始，说完再点一下停。中间结果先填进输入框，可以改完再发。没有麦克风的窗口会直接告诉你，不会假装在听。</p>
-    </div>
-    <div>
-      <h3>回话可以读</h3>
-      <p>回复可以朗读，声音用系统的。长回答按段读，随时能停。不想听就不开，不影响文字。</p>
-    </div>
-    <div>
-      <h3>另一台设备只看这一轮</h3>
-      <p>点眼睛开一条一次性链接，手机或另一台电脑打开就能看到这一轮的对话和工具。不能发消息，不能改文件。关掉就失效。</p>
-    </div>
+  <div class="faces">
+    <article class="face blue">
+      <div class="viz" aria-hidden="true">
+        <div class="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+      <h3>说话变文字，回话可以读。</h3>
+      <p>点一下麦克风开始，说完再点一下停。中间结果先填进输入框，可以改完再发。回复按段朗读，随时能停。</p>
+    </article>
+    <article class="face ink">
+      <div class="viz" aria-hidden="true">
+        <div class="eye-phone">
+          <svg viewBox="0 0 24 24"><path d="M3.1 12c1.7-3.2 5-5.5 8.9-5.5s7.2 2.3 8.9 5.5c-1.7 3.2-5 5.5-8.9 5.5S4.8 15.2 3.1 12Z" /><circle cx="12" cy="12" r="2.5" /></svg>
+        </div>
+      </div>
+      <h3>另一台设备，只看不动手。</h3>
+      <p>点眼睛开一条一次性链接，同一局域网的手机打开就能看到这一轮的对话和工具。不能发消息，不能改文件，关掉就失效。</p>
+    </article>
   </div>
 </section>
 
-<section class="tiles" aria-label="模型与权限">
-  <article class="tile blue">
-    <h3>换模型，<br />不换工作台。</h3>
-    <p>OpenAI、Anthropic、DeepSeek，以及兼容它们的接口。窗口大小和思考强度按模型分开记，随时可以换，会话还在原来的文件夹里。</p>
-  </article>
-  <article class="tile violet">
-    <h3>读可以放行。<br />写仍要你点头。</h3>
-    <p>批准模式下，读文件和搜索不再逐步确认。写文件和命令仍会弹出批准卡。点一次「总是允许」，命令只记住前两段，写文件只记住目录。</p>
-  </article>
-  <article class="tile rose">
-    <h3>命令有一道栏。</h3>
-    <p>明显破坏性的命令会被拦住，例如清空盘、关机、删注册表。超时和输出也有上限。子进程拿不到 OPENAI_API_KEY 这一类变量。这是防误操作，不是容器隔离。</p>
-  </article>
-  <article class="tile green">
-    <h3>Apache-2.0。</h3>
-    <p>源码、打包脚本和内置插件都在仓库里。可以自己改，再打一个安装包。Anthropic 字体只用于软件里的本地渲染，不在这份许可范围内。</p>
-  </article>
+<section class="band wash" id="quiet">
+  <div class="quiet">
+    <h2>模型、权限、命令，<br />都归你管。</h2>
+    <p class="sub">换成哪家模型都不换工作台。读可以放行，写仍要你点头。明显破坏性的命令会被拦下。源码是 Apache-2.0。</p>
+    <div class="grid">
+      <article class="cell">
+        <h3>换模型，<br />不换工作台。</h3>
+        <p>OpenAI、Anthropic、DeepSeek，以及兼容它们的接口。窗口大小和思考强度按模型分开记，随时可以换，会话还在原来的文件夹里。</p>
+      </article>
+      <article class="cell">
+        <h3>读可以放行。<br />写仍要你点头。</h3>
+        <p>批准模式下，读文件和搜索不再逐步确认。写文件和命令仍会弹出批准卡。点一次「总是允许」，命令只记住前两段，写文件只记住目录。</p>
+      </article>
+      <article class="cell">
+        <h3>命令有一道栏。</h3>
+        <p>明显破坏性的命令会被拦住，例如清空盘、关机、删注册表。超时和输出也有上限。子进程拿不到 OPENAI_API_KEY 这一类变量。这是防误操作，不是容器隔离。</p>
+      </article>
+      <article class="cell">
+        <h3>Apache-2.0。</h3>
+        <p>源码、打包脚本和内置插件都在仓库里。可以自己改，再打一个安装包。Anthropic 字体只用于软件里的本地渲染，不在这份许可范围内。</p>
+      </article>
+    </div>
+  </div>
 </section>
 
 <section class="specs" id="more">
@@ -793,8 +1039,8 @@ npm run package    <span class="c"># 安装包在 release/</span></pre>
     ticking = true;
     requestAnimationFrame(() => {
       ticking = false;
-      const t = Math.min(1, Math.max(0, window.scrollY / 560));
-      motion.style.transform = `translate3d(0, ${(-28 * t).toFixed(2)}px, 0) scale(${(1 - t * 0.045).toFixed(4)})`;
+      const t = Math.min(1, Math.max(0, window.scrollY / 620));
+      motion.style.transform = `translate3d(0, ${(-22 * t).toFixed(2)}px, 0) scale(${(1 - t * 0.045).toFixed(4)})`;
     });
   };
   onScroll();
@@ -805,8 +1051,8 @@ npm run package    <span class="c"># 安装包在 release/</span></pre>
       entry.target.classList.add("in");
       seen.unobserve(entry.target);
     }
-  }, { threshold: 0.18, rootMargin: "0px 0px -6% 0px" });
-  document.querySelectorAll(".band, .tile, .spec, .specs, .stage").forEach((node) => seen.observe(node));
+  }, { threshold: 0.16, rootMargin: "0px 0px -6% 0px" });
+  document.querySelectorAll(".band, .specs, .stage").forEach((node) => seen.observe(node));
 </script>
 </body>
 </html>
