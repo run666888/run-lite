@@ -189,6 +189,38 @@
   .meter span { display: block; width: 42%; height: 100%; background: #5b8def; }
   .file { margin: 6px 8px; padding: 8px 10px; border-radius: 10px; background: #fff; border: 1px solid #ececef; font-size: 12px; }
   .file small { display: block; color: var(--gray); font-weight: 400; }
+  .compose {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: auto;
+    padding: 7px 10px;
+    border: 1px solid #e6e6e8;
+    border-radius: 14px;
+    background: #fff;
+    font-size: 12px;
+    color: #8e8e93;
+  }
+  .compose .plus {
+    width: 22px; height: 22px; flex: none;
+    border-radius: 50%;
+    background: #5b8def;
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    line-height: 1;
+  }
+  .compose svg.gi {
+    width: 15px; height: 15px; flex: none;
+    fill: none;
+    stroke: #8e8e93;
+    stroke-width: 1.85;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .compose .mode { color: #3a3a3c; }
+  .compose .hint2 { margin-left: auto; }
 
   .band { padding: 140px 24px; text-align: center; }
   .band h2 {
@@ -448,9 +480,11 @@
   <div class="nav-links">
     <a href="#overview">概览</a>
     <a href="#window">窗口</a>
+    <a href="#edit">编辑</a>
     <a href="#local">工作区</a>
     <a href="#context">上下文</a>
     <a href="#qq">QQ</a>
+    <a href="#voice">语音</a>
     <a href="#download">下载</a>
   </div>
   <a class="nav-end" href="https://github.com/run666888/run-lite/releases/latest">下载</a>
@@ -484,6 +518,13 @@
           <div class="bubble">把 README 用 Cursor 打开。</div>
           <p class="reply">已经交给本机的 Cursor。文件还在这个工作区里，没有上传。</p>
           <div class="tool"><s>✓</s>用 Cursor 打开 arca/README.md</div>
+          <div class="compose" aria-hidden="true">
+            <span class="plus">＋</span>
+            <svg class="gi" viewBox="0 0 24 24"><rect x="9.3" y="3.4" width="5.4" height="10.4" rx="2.7" /><path d="M7 11.3a5.1 5.1 0 0 0 10 0" /><path d="M12 16.4v2.9" /><path d="M8.9 19.3h6.2" /></svg>
+            <svg class="gi" viewBox="0 0 24 24"><path d="M3.1 12c1.7-3.2 5-5.5 8.9-5.5s7.2 2.3 8.9 5.5c-1.7 3.2-5 5.5-8.9 5.5S4.8 15.2 3.1 12Z" /><circle cx="12" cy="12" r="2.5" /></svg>
+            <span class="mode">自动</span>
+            <span class="hint2">@ 文件，/ 命令</span>
+          </div>
         </div>
         <aside class="rail">
           <p class="k">计划</p>
@@ -519,7 +560,26 @@
   </div>
 </section>
 
-<section class="band wash" id="local">
+<section class="band wash" id="edit">
+  <h2>改一行，<br />也留一条退路。</h2>
+  <p class="sub">一轮里第一次动某个文件之前，先把原文留在 data/edits。整轮可以留下，也可以退回动手之前。写盘先写临时文件再换名，断电不会只留下半个文件。</p>
+  <div class="points">
+    <div>
+      <h3>改哪一句，你说</h3>
+      <p>选中一段直接说要怎么改；没有选中，就在光标处续写，不把整段重写。改完的语法错误会随下一次消息一起带上，不用自己复制。</p>
+    </div>
+    <div>
+      <h3>留，还是丢</h3>
+      <p>「留」留下这一轮的结果，「丢」回到动手之前。两分钟内的多次修改合成一版，单个文件超过 2MB 就不留快照。</p>
+    </div>
+    <div>
+      <h3>验收只跑检查</h3>
+      <p>写完自动跑 typecheck 或 lint，只认白名单里的命令，两分钟超时，输出截在上限内。它不会变成一条任意 shell。</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="local">
   <h2>工作区就是一个文件夹。</h2>
   <p class="sub">Agent 只在你交给它的目录里读、写、搜索、跑命令。目录不存在时不会硬建。对话也可以挪到另一个文件夹，文件夹被删了会在分组上标出来。</p>
   <div class="points">
@@ -534,6 +594,25 @@
     <div>
       <h3>数据留在 data/</h3>
       <p>会话、设置和 API Key 写在本机。安装版放在程序旁边的 data/，便携版放在解压目录里。模型请求发往你自己填的地址。</p>
+    </div>
+  </div>
+</section>
+
+<section class="band wash" id="rules">
+  <h2>规矩写在仓库里，<br />它每次都照做。</h2>
+  <p class="sub">项目根上的 .arca/ 放规则、记忆和钩子。规则按文件对得上才附上，记忆只追加，钩子在你改完文件之后跑。</p>
+  <div class="points">
+    <div>
+      <h3>规则分三档</h3>
+      <p>rules/*.md 的头部写 apply：always 每次都带，auto 这次提到的文件对得上才带，manual 只留一份目录让模型自己决定读。总长先截断，不挤掉别的。</p>
+    </div>
+    <div>
+      <h3>记忆只追加</h3>
+      <p>/记住 把一句话写进 .arca/MEMORY.md，带日期。AGENTS.md 和 MEMORY.md 沿目录往上都读，越靠近工作区的越靠后。</p>
+    </div>
+    <div>
+      <h3>改完跑钩子</h3>
+      <p>.arca/hooks.json 里的 afterEdit 在写完文件之后执行。失败只提醒，不把文件退回去——钩子是提醒，不是回滚。</p>
     </div>
   </div>
 </section>
@@ -578,6 +657,25 @@
   </div>
 </section>
 
+<section class="band wash" id="voice">
+  <h2>不用一直打字，<br />也不用凑到同一块屏幕前。</h2>
+  <p class="sub">麦克风用系统自带的语音识别，回话可以读出来。旁观链接把这一轮放到同一局域网的另一台设备上，只能看，不能动。</p>
+  <div class="points">
+    <div>
+      <h3>说话变文字</h3>
+      <p>点一下麦克风开始，说完再点一下停。中间结果先填进输入框，可以改完再发。没有麦克风的窗口会直接告诉你，不会假装在听。</p>
+    </div>
+    <div>
+      <h3>回话可以读</h3>
+      <p>回复可以朗读，声音用系统的。长回答按段读，随时能停。不想听就不开，不影响文字。</p>
+    </div>
+    <div>
+      <h3>另一台设备只看这一轮</h3>
+      <p>点眼睛开一条一次性链接，手机或另一台电脑打开就能看到这一轮的对话和工具。不能发消息，不能改文件。关掉就失效。</p>
+    </div>
+  </div>
+</section>
+
 <section class="tiles" aria-label="模型与权限">
   <article class="tile blue">
     <h3>换模型，<br />不换工作台。</h3>
@@ -618,11 +716,31 @@
     </div>
     <div class="spec">
       <h3>更新</h3>
-      <p>安装版启动大约 8 秒后会静默问一次有没有新版本，只挂提示，不自己下载。设置或托盘里手动检查，下完点「重启并安装」。0.1.2 及更早需要先手动装一次 0.1.3。</p>
+      <p>安装版启动大约 8 秒后会静默问一次有没有新版本，只挂提示，不自己下载。设置或托盘里手动检查，下完点「重启并安装」。0.1.2 及更早需要先手动装一次 0.1.3；0.1.4 起复制按钮、文件菜单贴底和浅色代码块也一起换上。</p>
     </div>
     <div class="spec">
       <h3>公式与文档</h3>
       <p>Markdown 用 GFM 渲染，公式用 KaTeX。docx 直接排版，PDF 用系统查看器。旧的 .doc、PPTX 和 XLSX 交给系统程序。</p>
+    </div>
+    <div class="spec">
+      <h3>MCP</h3>
+      <p>用 stdio 接 MCP 服务器，工具和资源进同一份工具表。设置里加一条启动命令就能挂上；服务器没起来，别的工具照常。</p>
+    </div>
+    <div class="spec">
+      <h3>命令行</h3>
+      <p><code>npm run cli -- "…"</code> 跑一轮；--continue 接着上一个会话，--repl 进交互，--think 打开思考。退出码 0 完成、1 出错、2 还要人拍板。</p>
+    </div>
+    <div class="spec">
+      <h3>并行只读</h3>
+      <p>同一轮里不冲突的读文件和搜索可以并行；写文件还是一次一个。</p>
+    </div>
+    <div class="spec">
+      <h3>符号搜索</h3>
+      <p>按函数名、类名找定义，比全文搜索少翻无关的行。</p>
+    </div>
+    <div class="spec">
+      <h3>工作区改名</h3>
+      <p>文件夹改名或挪走后会话跟着走，不会在侧栏里裂成两栏。</p>
     </div>
   </div>
 </section>
