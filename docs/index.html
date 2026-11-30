@@ -97,7 +97,7 @@
   }
   .nav-links a:hover, .nav-end:hover { opacity: 1; text-decoration: none; }
 
-  .hero { padding: 62px 22px 8px; text-align: center; background: var(--paper); }
+  .hero { padding: 62px 22px 0; text-align: center; background: var(--paper); }
   .hero-mark { font-size: clamp(64px, 9vw, 92px); padding-right: 10px; }
   .tag {
     margin: 8px 0 0;
@@ -127,14 +127,22 @@
   .chev { display: inline-block; transition: transform 180ms var(--ease); }
   a:hover .chev { transform: translateX(2px); }
 
-  .stage { max-width: 980px; margin: 48px auto 0; }
+  .stage {
+    max-width: none;
+    margin: 56px -22px 0;
+    padding: 72px 22px 80px;
+    background: #5b8def;
+  }
   .stage-motion { transform-origin: center top; will-change: transform; }
   .window {
+    max-width: 980px;
+    margin-left: auto;
+    margin-right: auto;
     border: 1px solid rgba(0, 0, 0, .08);
     border-radius: 22px;
     overflow: hidden;
     background: #fff;
-    box-shadow: 0 50px 90px rgba(0, 0, 0, .08), 0 2px 10px rgba(0, 0, 0, .04);
+    box-shadow: 0 40px 80px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .08);
     text-align: left;
     font-size: 13px;
     line-height: 1.4;
@@ -178,7 +186,7 @@
   .tool { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--gray); }
   .tool s { width: 14px; height: 14px; border-radius: 50%; background: #34c759; color: #fff; text-decoration: none; display: grid; place-items: center; font-size: 9px; }
   .meter { height: 6px; border-radius: 99px; background: #e6e6ea; overflow: hidden; margin: 8px; }
-  .meter span { display: block; width: 42%; height: 100%; background: #1d1d1f; }
+  .meter span { display: block; width: 42%; height: 100%; background: #5b8def; }
   .file { margin: 6px 8px; padding: 8px 10px; border-radius: 10px; background: #fff; border: 1px solid #ececef; font-size: 12px; }
   .file small { display: block; color: var(--gray); font-weight: 400; }
 
@@ -230,14 +238,15 @@
     width: auto;
     height: auto;
     border-radius: 12px;
-    background: #3a3a3c;
     display: block;
-    transition: flex 780ms var(--ease), opacity 780ms var(--ease);
+    transition: flex 780ms var(--ease), opacity 780ms var(--ease), background 780ms var(--ease);
   }
-  .blocks i:last-child { background: #f5f5f7; }
+  .blocks i:nth-child(1) { background: #5b8def; }
+  .blocks i:nth-child(2) { background: #e45fa0; }
+  .blocks i:nth-child(3) { background: #f2a35e; }
   .band.in .blocks i:nth-child(1),
-  .band.in .blocks i:nth-child(2) { flex: 0.22; opacity: .4; }
-  .band.in .blocks i:last-child { flex: 1.8; }
+  .band.in .blocks i:nth-child(2) { flex: 0.22; opacity: .45; }
+  .band.in .blocks i:last-child { flex: 1.8; background: #f5f5f7; }
   .sync {
     display: grid;
     grid-template-columns: auto 1fr auto;
@@ -298,10 +307,12 @@
     flex-direction: column;
     justify-content: flex-end;
   }
-  .tile.ink { background: #000; color: #f5f5f7; }
+  .tile.blue { background: #5b8def; color: #1d1d1f; }
+  .tile.violet { background: #8b5cf6; color: #1d1d1f; }
+  .tile.rose { background: #e45fa0; color: #1d1d1f; }
+  .tile.green { background: #5ec97a; color: #1d1d1f; }
   .tile h3 { margin: 0; font-size: clamp(32px, 3.4vw, 48px); font-weight: 600; letter-spacing: -.028em; line-height: 1.07; }
-  .tile p { margin: 14px 0 0; font-size: 17px; line-height: 1.47; color: var(--gray); max-width: 420px; }
-  .tile.ink p { color: #a1a1a6; }
+  .tile p { margin: 14px 0 0; font-size: 17px; line-height: 1.47; color: rgba(29, 29, 31, .72); max-width: 420px; }
 
   .specs { background: #fff; padding: 120px 22px 128px; }
   .specs h2 {
@@ -345,6 +356,16 @@
   }
   .pill:hover { background: var(--btn-hover); text-decoration: none; }
   .pill:active { transform: scale(.97); }
+  .textlink {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 22px;
+    color: var(--blue);
+    font-size: 19px;
+    line-height: 1.2;
+    text-decoration: none;
+  }
+  .textlink:hover { text-decoration: underline; }
   .fine { max-width: 860px; margin: 22px auto 0; color: var(--gray); font-size: 12px; line-height: 1.45; text-align: left; }
   .source { padding: 8px 22px 80px; background: var(--wash); }
   .source pre {
@@ -415,6 +436,9 @@
       opacity: 1; transform: none; transition: none;
     }
     .band.in .blocks i { flex: 1; opacity: 1; }
+    .band.in .blocks i:nth-child(1) { background: #5b8def; }
+    .band.in .blocks i:nth-child(2) { background: #e45fa0; }
+    .band.in .blocks i:last-child { background: #f2a35e; }
   }
 </style>
 </head>
@@ -555,19 +579,19 @@
 </section>
 
 <section class="tiles" aria-label="模型与权限">
-  <article class="tile">
+  <article class="tile blue">
     <h3>换模型，<br />不换工作台。</h3>
     <p>OpenAI、Anthropic、DeepSeek，以及兼容它们的接口。窗口大小和思考强度按模型分开记，随时可以换，会话还在原来的文件夹里。</p>
   </article>
-  <article class="tile ink">
+  <article class="tile violet">
     <h3>读可以放行。<br />写仍要你点头。</h3>
     <p>批准模式下，读文件和搜索不再逐步确认。写文件和命令仍会弹出批准卡。点一次「总是允许」，命令只记住前两段，写文件只记住目录。</p>
   </article>
-  <article class="tile ink">
+  <article class="tile rose">
     <h3>命令有一道栏。</h3>
     <p>明显破坏性的命令会被拦住，例如清空盘、关机、删注册表。超时和输出也有上限。子进程拿不到 OPENAI_API_KEY 这一类变量。这是防误操作，不是容器隔离。</p>
   </article>
-  <article class="tile">
+  <article class="tile green">
     <h3>Apache-2.0。</h3>
     <p>源码、打包脚本和内置插件都在仓库里。可以自己改，再打一个安装包。Anthropic 字体只用于软件里的本地渲染，不在这份许可范围内。</p>
   </article>
@@ -615,7 +639,7 @@
     <article class="col">
       <h3>便携版</h3>
       <p>解压后双击 RUN-LITE.exe。数据在同目录的 data/，整个文件夹拷走就能迁移。这一份不走应用内自动更新，换版本时用新的压缩包盖上。</p>
-      <a class="pill" href="https://github.com/run666888/run-lite/releases/latest">下载便携版</a>
+      <a class="textlink" href="https://github.com/run666888/run-lite/releases/latest">下载便携版 <span class="chev">›</span></a>
     </article>
   </div>
   <p class="fine">安装包没有代码签名。Windows 第一次会提示「未知发布者」，选择「仍要运行」。NapCat 属于第三方协议端，建议用小号、低频使用，不要把端口暴露到公网。</p>
