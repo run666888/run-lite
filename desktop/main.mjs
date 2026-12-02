@@ -5,8 +5,9 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import electronUpdater from "electron-updater";
+import { changedSince, ignoredHotFile, treeStamp } from "./hot-rules.mjs";
 
-const { app, BrowserWindow, ipcMain, nativeTheme, shell, screen, Tray, Menu, nativeImage } = electron;
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, screen, Tray, Menu, nativeImage } = electron;
 const { autoUpdater } = electronUpdater;
 
 app.setAppUserModelId("com.runlite.desktop");
@@ -17,22 +18,61 @@ app.setAppUserModelId("com.runlite.desktop");
 app.commandLine.appendSwitch("force-device-scale-factor", String(Number(process.env.ARCA_DPR) || 1));
 const ZOOM = Number(process.env.ARCA_ZOOM) || 1.4;
 
+// 目录搬家：同盘直接改名，跨盘（安装目录在 C:、用户目录在别的盘）就复制再删。
+function moveDirectory(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  try {
+    fs.renameSync(from, to);
+  } catch {
+    fs.cpSync(from, to, { recursive: true, force: true });
+    fs.rmSync(from, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  }
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const PACKAGED = app.isPackaged;
-// 便携版：数据放在 exe 旁边（electron-builder 会给出 PORTABLE_EXECUTABLE_DIR）；
-// 开发版：仍放在仓库的 data/ 下。Electron 缓存、Local Storage、日志也一起放这里。
+// 便携版：数据放在 exe 旁边（electron-builder 会给出 PORTABLE_EXECUTABLE_DIR），拔盘即走。
+// 安装版：数据放用户目录，覆盖安装或升级不会把 data/ 和 workspace/ 一起换掉。
+// 开发版：仍放在仓库的 data/ 下。
 const PORTABLE_DIR = process.env.PORTABLE_EXECUTABLE_DIR
   ? path.resolve(process.env.PORTABLE_EXECUTABLE_DIR)
-  : PACKAGED
-    ? path.dirname(process.execPath)
-    : ROOT;
-const DATA_ROOT = path.join(PORTABLE_DIR, "data");
-const PORTABLE_DATA = path.join(DATA_ROOT, "electron");
-const WORKSPACE_DIR = PACKAGED ? path.join(PORTABLE_DIR, "workspace") : "";
-fs.mkdirSync(PORTABLE_DATA, { recursive: true });
-if (WORKSPACE_DIR) fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
-fs.mkdirSync(path.join(PORTABLE_DATA, "logs"), { recursive: true });
+  : null;
+const INSTALL_DIR = path.dirname(process.execPath);
+const APP_HOME = PORTABLE_DIR || (PACKAGED ? path.join(app.getPath("appData"), "RUN-LITE") : ROOT);
+let DATA_ROOT = path.join(APP_HOME, "data");
+let PORTABLE_DATA = path.join(DATA_ROOT, "electron");
+let WORKSPACE_DIR = PACKAGED ? path.join(APP_HOME, "workspace") : "";
+// 老版本把 data/ 和 workspace/ 写在安装目录里。第一次升上来时搬进用户目录；
+// 搬不动就留在原地继续用——会话还在比目录整齐重要。
+if (PACKAGED && !PORTABLE_DIR) {
+  const legacyData = path.join(INSTALL_DIR, "data");
+  const legacyWorkspace = path.join(INSTALL_DIR, "workspace");
+  const fresh =
+    !fs.existsSync(path.join(DATA_ROOT, "sessions.json")) && !fs.existsSync(path.join(DATA_ROOT, "config.json"));
+  if (fresh && fs.existsSync(legacyData)) {
+    try {
+      fs.mkdirSync(APP_HOME, { recursive: true });
+      moveDirectory(legacyData, DATA_ROOT);
+      if (fs.existsSync(legacyWorkspace)) moveDirectory(legacyWorkspace, WORKSPACE_DIR);
+    } catch {
+      DATA_ROOT = legacyData;
+      PORTABLE_DATA = path.join(DATA_ROOT, "electron");
+      WORKSPACE_DIR = fs.existsSync(legacyWorkspace) ? legacyWorkspace : "";
+    }
+  }
+}
+try {
+  fs.mkdirSync(PORTABLE_DATA, { recursive: true });
+  if (WORKSPACE_DIR) fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
+  fs.mkdirSync(path.join(PORTABLE_DATA, "logs"), { recursive: true });
+} catch (error) {
+  // 以前这里没有兜底：目录建不出来时窗口一直不出现，用户只看到进程闪一下。
+  const reason = error instanceof Error ? error.message : String(error);
+  dialog.showErrorBox("RUN-LITE 起不来", `数据目录建不出来：\n${PORTABLE_DATA}\n\n${reason}`);
+  app.exit(1);
+  throw error;
+}
 app.setName("RUN-LITE");
 app.setPath("userData", PORTABLE_DATA);
 app.setPath("logs", path.join(PORTABLE_DATA, "logs"));
@@ -41,9 +81,19 @@ const singleton = app.requestSingleInstanceLock();
 if (!singleton) app.quit();
 const SERVER = path.join(ROOT, "runtime", "server.mjs");
 
+// 启动日志会被 hot reload 事件刷，一天能长到几 MB：超过 1MB 就换一份，
+// 只留一份旧文件，查问题时看 launch.log 和 launch.log.1 足够。
+const LAUNCH_LOG = path.join(PORTABLE_DATA, "launch.log");
 function note(message) {
   try {
-    fs.appendFileSync(path.join(PORTABLE_DATA, "launch.log"), `${new Date().toISOString()} ${message}\n`);
+    if (fs.existsSync(LAUNCH_LOG) && fs.statSync(LAUNCH_LOG).size > 1024 * 1024) {
+      fs.renameSync(LAUNCH_LOG, `${LAUNCH_LOG}.1`);
+    }
+  } catch {
+    // 轮转失败就继续往原文件写
+  }
+  try {
+    fs.appendFileSync(LAUNCH_LOG, `${new Date().toISOString()} ${message}\n`);
   } catch {
     // 启动日志写不进去也不影响窗口
   }
@@ -322,15 +372,57 @@ async function doStartRuntime() {
 let hotBusy = false;
 let hotPending = "";
 let hotTimer = null;
+let hotSettle = null;
+let hotQueue = "";
+let hotQueueTimer = null;
 let hotWatchers = [];
+const hotStamps = new Map();
+
+function hotDir(kind) {
+  return kind === "runtime" ? path.join(ROOT, "runtime") : path.join(ROOT, "shell", "dist");
+}
 
 function deferHotReload(kind) {
+  const first = !hotPending;
   hotPending = hotPending === "runtime" ? "runtime" : kind;
-  note(`hot reload deferred (${kind})`);
+  // 一次保存会拆出十几条事件，只在第一下记一行，日志才看得清
+  if (first) note(`hot reload deferred (${kind})`);
+}
+
+// 流式回答还在跑的时候不能重载：等界面报「闲」满 8 秒再动手。
+function armHotSettle() {
+  if (hotSettle) clearTimeout(hotSettle);
+  hotSettle = setTimeout(async () => {
+    hotSettle = null;
+    if (!hotPending) return;
+    // 界面偶尔漏报「闲」（重载、渲染进程崩过、长连接断在半路），
+    // 本地标记一旦卡在忙，热重载就再也不动手了。这里以运行时的真实状态为准。
+    if (hotBusy && !(await runtimeBusy())) {
+      hotBusy = false;
+      note("hot busy 按运行时实际状态复位");
+    }
+    if (hotBusy) return;
+    const kind = hotPending;
+    hotPending = "";
+    // 忙的时候事件照样在报，但内容可能只是 Windows 重放的旧事件；
+    // 真正动手前再看一眼指纹，别为没变的东西重启运行时。
+    const stamp = treeStamp(hotDir(kind));
+    if (!changedSince(hotStamps.get(kind), stamp)) {
+      note(`hot reload skipped (${kind} 没变，忙时重放)`);
+      return;
+    }
+    hotStamps.set(kind, stamp);
+    applyHotReload(kind);
+  }, 8000);
 }
 
 function applyHotReload(kind) {
-  if (PACKAGED || hotTimer) return;
+  if (PACKAGED) return;
+  if (hotTimer) {
+    // 1.8 秒等待期内又保存了一次：记下来，等这次执行完再排。
+    deferHotReload(kind);
+    return;
+  }
   if (hotBusy) {
     deferHotReload(kind);
     note("hot reload still busy");
@@ -343,38 +435,103 @@ function applyHotReload(kind) {
     kind: "reload",
     message: kind === "runtime" ? "运行时已更新，界面会重新连接，会话不会丢。" : "界面已更新，正在重新加载。",
   });
-  hotTimer = setTimeout(async () => {
+  hotTimer = setTimeout(() => {
     hotTimer = null;
-    if (hotBusy) {
-      deferHotReload(kind);
-      note("hot reload still busy at timer");
-      return;
-    }
-    if (kind === "runtime") {
-      // 先立旗子：这次退出是我们主动干的，exit 回调别再排一次自动重启，
-      // 否则它会和这里同时 startRuntime，起出两个运行时。
-      stopping = true;
-      await requestShutdown();
-      await stopRuntime();
-      try {
-        const url = await startRuntime();
-        win?.loadURL(url);
-      } catch (error) {
-        note(`hot restart runtime failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    } else {
-      win?.webContents.reloadIgnoringCache();
-    }
+    void runHotReload(kind, 0);
   }, 1800);
 }
 
+// 运行时自己的忙碌状态。前端上报的 win:busy 在页面卡住、断线重连时会漏报，
+// 而一次回答正在流式生成时重启运行时，用户看到的就是「说到一半断了」。
+async function runtimeBusy() {
+  if (!runtimePort) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${runtimePort}/health`, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) return false;
+    const body = await res.json();
+    return Boolean(body?.busy);
+  } catch {
+    return false;
+  }
+}
+
+async function runHotReload(kind, waited) {
+  if (hotBusy) {
+    deferHotReload(kind);
+    note("hot reload still busy at timer");
+    return;
+  }
+  // 有回合在跑就等：每 3 秒探一次，最多等 400 次（约 20 分钟）。
+  if (kind === "runtime" && runtime && (await runtimeBusy())) {
+    if (waited >= 400) {
+      note(`hot reload 等待回合超时，放弃本次（${kind}），下次保存再试`);
+      deferHotReload(kind);
+      return;
+    }
+    if (waited % 10 === 0) note(`hot reload 等回合收尾（第 ${waited + 1} 次探测）`);
+    hotTimer = setTimeout(() => {
+      hotTimer = null;
+      void runHotReload(kind, waited + 1);
+    }, 3000);
+    return;
+  }
+  if (kind === "runtime") {
+    // 先立旗子：这次退出是我们主动干的，exit 回调别再排一次自动重启，
+    // 否则它会和这里同时 startRuntime，起出两个运行时。
+    stopping = true;
+    const before = runtimePort;
+    await requestShutdown();
+    await stopRuntime();
+    try {
+      const url = await startRuntime();
+      // 端口没变就不用重载页面：EventSource 会自己重连，草稿、滚动位置都留着。
+      if (runtimePort === before) {
+        note("运行时端口未变，界面不重载");
+      } else {
+        win?.loadURL(url);
+      }
+    } catch (error) {
+      note(`hot restart runtime failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else {
+    win?.webContents.reloadIgnoringCache();
+  }
+  hotStamps.set(kind, treeStamp(hotDir(kind)));
+  if (hotPending) {
+    const next = hotPending;
+    hotPending = "";
+    hotQueue = "";
+    hotStamps.set(next, treeStamp(hotDir(next)));
+    applyHotReload(next);
+  }
+}
+
+// 一次保存会拆出 2–4 个 fs.watch 事件：合并 500ms，再用目录指纹确认真的变了。
 function queueHotReload(kind) {
   if (PACKAGED) return;
   if (hotBusy) {
     deferHotReload(kind);
     return;
   }
-  applyHotReload(kind);
+  hotQueue = hotQueue === "runtime" ? "runtime" : kind;
+  if (hotQueueTimer) return;
+  hotQueueTimer = setTimeout(() => {
+    hotQueueTimer = null;
+    const next = hotQueue;
+    hotQueue = "";
+    if (!next) return;
+    if (hotBusy) {
+      deferHotReload(next);
+      return;
+    }
+    const stamp = treeStamp(hotDir(next));
+    if (!changedSince(hotStamps.get(next), stamp)) {
+      note(`hot reload skipped (${next} 没变)`);
+      return;
+    }
+    hotStamps.set(next, stamp);
+    applyHotReload(next);
+  }, 500);
 }
 
 function watchHotFiles() {
@@ -385,10 +542,12 @@ function watchHotFiles() {
   ];
   for (const [dir, kind] of dirs) {
     if (!fs.existsSync(dir)) continue;
+    hotStamps.set(kind, treeStamp(dir));
     try {
       const watcher = fs.watch(dir, { recursive: true }, (_event, file) => {
-        if (!file || String(file).includes("server.mjs.tmp")) return;
-        note(`watch ${kind}: ${file}`);
+        if (ignoredHotFile(file)) return;
+        // 一次构建会连着报几百个文件，只在批次的第一条记日志，后面交给合并队列。
+        if (!hotQueueTimer && !hotBusy) note(`watch ${kind}: ${file}`);
         queueHotReload(kind);
       });
       hotWatchers.push(watcher);
@@ -396,24 +555,37 @@ function watchHotFiles() {
       note(`watch ${kind} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  note("hot guard v2 已装载（临时文件过滤 / 500ms 合并 / 8s 静默 / 目录指纹）");
+}
+
+function windowFrame() {
+  // 开在鼠标所在的那块屏上。工作区已经扣掉任务栏，窗口不会伸到屏外被裁掉。
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const area = display.workArea;
+  const tight = area.width <= 1440 || area.height <= 860;
+  const margin = tight ? 0 : Math.round(Math.min(32, area.width * 0.015));
+  const maxW = Math.max(320, area.width - margin * 2);
+  const maxH = Math.max(240, area.height - margin * 2);
+  const wantedW = Number(process.env.ARCA_WIN_W) || maxW;
+  const wantedH = Number(process.env.ARCA_WIN_H) || maxH;
+  const width = Math.round(Math.min(maxW, Math.max(Math.min(480, maxW), wantedW)));
+  const height = Math.round(Math.min(maxH, Math.max(Math.min(380, maxH), wantedH)));
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  };
 }
 
 function createWindow(url) {
-  // 高分屏上工作区可能只比手机宽一点，窗口不能比屏幕还大
-  const display = screen.getPrimaryDisplay();
-  const bounds = display.bounds;
-  // 渲染倍数固定为 1 之后，工作区尺寸报告的是物理像素的两倍，取一半刚好铺满屏幕
-  const width = Number(process.env.ARCA_WIN_W) || Math.round(Math.min(1920, bounds.width));
-  const height = Number(process.env.ARCA_WIN_H) || Math.round(Math.min(1200, bounds.height));
+  const frame = windowFrame();
   const icon = path.join(HERE, "icons", "icon.ico");
 
   win = new BrowserWindow({
-    width,
-    height,
-    x: 0,
-    y: 0,
-    minWidth: 480,
-    minHeight: 380,
+    ...frame,
+    minWidth: Math.min(480, frame.width),
+    minHeight: Math.min(380, frame.height),
     backgroundColor: "#00000000",
     transparent: true,
     title: "RUN-LITE",
@@ -451,6 +623,20 @@ function createWindow(url) {
   win.once("ready-to-show", () => {
     win?.webContents.setZoomFactor(ZOOM);
     win?.show();
+  });
+  // 页面一刷新，界面那侧的「正在生成」状态就没了：本地忙标记必须跟着复位，
+  // 否则热重载会一直等在忙上，直到用户手动重启整个程序。
+  win.webContents.on("did-finish-load", () => {
+    if (!hotBusy) return;
+    hotBusy = false;
+    note("页面加载完成，hot busy 已复位");
+    if (hotPending) armHotSettle();
+  });
+  win.webContents.on("render-process-gone", () => {
+    if (!hotBusy && !hotPending) return;
+    hotBusy = false;
+    note("渲染进程退出，hot busy 已复位");
+    if (hotPending) armHotSettle();
   });
   if (process.env.ARCA_DEBUG) win.webContents.once("did-finish-load", () => {
     const display = screen.getPrimaryDisplay();
@@ -557,14 +743,17 @@ ipcMain.on("win:toggle", () => {
 ipcMain.on("win:close", () => win?.close());
 ipcMain.on("win:busy", (_event, value) => {
   hotBusy = Boolean(value);
-  if (!hotBusy && hotPending) {
-    const kind = hotPending;
-    hotPending = "";
-    applyHotReload(kind);
+  if (hotBusy) {
+    if (hotSettle) {
+      clearTimeout(hotSettle);
+      hotSettle = null;
+    }
+    return;
   }
+  if (hotPending) armHotSettle();
 });
 ipcMain.on("win:zoom", (_event, factor) => {
-  const value = Math.min(2.4, Math.max(0.8, Number(factor) || ZOOM));
+  const value = Math.min(2.4, Math.max(0.5, Number(factor) || ZOOM));
   win?.webContents.setZoomFactor(value);
 });
 
@@ -624,6 +813,8 @@ app.whenReady().then(async () => {
     const message = error instanceof Error ? error.message : String(error);
     note(`启动失败：${message}`);
     console.error(message);
+    // 别让窗口一闪就没了：说清楚卡在哪，用户才知道是端口、构建还是权限。
+    dialog.showErrorBox("RUN-LITE 没起来", message);
     app.quit();
   }
 });

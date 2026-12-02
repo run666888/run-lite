@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld("desktop", {
   toggle: () => ipcRenderer.send("win:toggle"),
   close: () => ipcRenderer.send("win:close"),
   setZoom: (factor) => ipcRenderer.send("win:zoom", factor),
+  zoomBase: Number(process.env.ARCA_ZOOM) || 1,
   beginTitleDrag: () => ipcRenderer.send("win:drag-start"),
   titleDragMove: () => ipcRenderer.send("win:drag-move"),
   endTitleDrag: () => ipcRenderer.send("win:drag-end"),
