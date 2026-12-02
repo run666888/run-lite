@@ -7,6 +7,21 @@ export function PanelIcon() {
   );
 }
 
+export function ChevronIcon({ direction = "left" }: { direction?: "left" | "right" }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d={direction === "left" ? "M14.2 6.8 8.8 12l5.4 5.2" : "M9.8 6.8 15.2 12l-5.4 5.2"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function ArrowIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden>
@@ -15,10 +30,30 @@ export function ArrowIcon() {
   );
 }
 
+export function MicIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <rect x="9.3" y="3.4" width="5.4" height="10.4" rx="2.7" />
+      <path d="M7 11.3a5.1 5.1 0 0 0 10 0" />
+      <path d="M12 16.4v2.9" />
+      <path d="M8.9 19.3h6.2" />
+    </svg>
+  );
+}
+
+export function EyeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M3.1 12c1.7-3.2 5-5.5 8.9-5.5s7.2 2.3 8.9 5.5c-1.7 3.2-5 5.5-8.9 5.5S4.8 15.2 3.1 12Z" />
+      <circle cx="12" cy="12" r="2.5" />
+    </svg>
+  );
+}
+
 export function StopIcon() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden>
-      <rect x="7" y="7" width="10" height="10" rx="1.5" />
+      <rect x="7.2" y="7.2" width="9.6" height="9.6" rx="2.4" />
     </svg>
   );
 }

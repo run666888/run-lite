@@ -79,20 +79,76 @@
 }
 
 /* ---------- 弹层：遮罩淡入 160ms，内容 220ms 上浮 ---------- */
-.modal-backdrop {
+.modal-backdrop,
+.quick-mask {
   animation: apple-fade var(--dur-fast) var(--ease-standard);
 }
 
-.icons-editor,
 .quick-open,
 .model-pop,
 .stats-pop,
 .question-card,
 .mode-pop,
 .drive-pop,
-.ws-pop {
-  animation: apple-pop var(--dur-panel) var(--ease-enter);
+.depth-pop,
+.ws-pop,
+.session-menu {
+  transform-origin: left bottom;
+  animation: apple-pop var(--dur-panel) var(--ease-enter) both;
 }
+.stats-pop,
+.app[data-layout="editor"] .model-pop,
+.app[data-layout="editor"] .depth-pop {
+  transform-origin: right bottom;
+}
+.session-menu {
+  transform-origin: left top;
+}
+
+/* ---------- 退场：先播完再卸载（usePresence） ---------- */
+@keyframes apple-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* 关闭比进入快一档、走 Ease In：用户已经决定离开，动画只交代方向。 */
+@keyframes apple-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+.mode-pop.is-closing,
+.quick-open.is-closing,
+.question-card.is-closing,
+.drive-pop.is-closing,
+.model-pop.is-closing,
+.depth-pop.is-closing,
+.stats-pop.is-closing,
+.ws-pop.is-closing,
+.session-menu.is-closing {
+  animation: apple-pop-out var(--dur-exit) var(--ease-exit) both;
+  pointer-events: none;
+}
+
+/* 遮罩只淡出，不缩放；pointer-events 关掉，退场那 200ms 点不到下层内容。 */
+.quick-mask.is-closing,
+.modal-backdrop.is-closing,
+.ws-backdrop.is-closing,
+.ctx-mask.is-closing {
+  animation: apple-fade-out var(--dur-fast) var(--ease-exit) both;
+  pointer-events: none;
+}
+
 
 /* 弹层里的选项依次出现，主选项先到，错峰 40ms */
 .question-option {
@@ -107,7 +163,7 @@
 
 /* ---------- 列表与卡片：新行 160ms 淡入上浮 4px ---------- */
 .todos > li,
-.agent-card,
+.agent-group li,
 .usage-card,
 .message:last-child {
   animation: apple-row var(--dur-fast) var(--ease-enter);
@@ -146,7 +202,6 @@
 .quick-hits button:active,
 .question-option:active,
 .question-actions button:active,
-.editor-row:active,
 .mp-model:active,
 .mp-depth button:active,
 .code-tab-name:active,
@@ -185,16 +240,14 @@
 }
 
 /* ---------- 设置页：切分区时内容 160ms 上浮 4px ---------- */
-/* 分区是条件渲染（settings.tsx:425 起 section === "x" && ...），
-   切换即重新挂载，所以不需要额外状态机；侧栏高亮保持瞬时，
-   避免同一时刻出现两个视觉主角。 */
+/* 分区是条件渲染，切换即重新挂载。左侧选中块单独滑过去，内容只轻轻上浮。 */
 .settings-body .panel-section {
   animation: apple-row var(--dur-fast) var(--ease-enter);
 }
 
 /* ---------- 输入框：聚焦环 160ms 渐显 ---------- */
 /* 覆盖 .field input（styles.css:830）、.settings-search（runlite.css:1155）、
-   .editor-form（runlite.css:1072）、.question-input、.ws-create、.quick-open，
+   .question-input、.ws-create、.quick-open，
    以及 v2.css 的 .window-input / .profile-prompt / .ws-path input / .session-rename。
    只过渡描边与底色，不碰尺寸，打字时不会抖。 */
 input,
@@ -221,5 +274,371 @@ select {
   ::view-transition-old(*),
   ::view-transition-new(*) {
     animation: none !important;
+  }
+}
+
+/* ---------- 材质与控件：发丝线、同心圆角、足够的点击区 ---------- */
+/* 浮层才用阴影；侧栏和输入条靠 0.5px 发丝线分层，不靠厚边框。 */
+.composer {
+  border-radius: var(--radius-lg);
+  box-shadow: 0 0 0 0.5px var(--line), 0 10px 28px color-mix(in srgb, #000 6%, transparent);
+}
+.composer-bar .hint,
+.composer-bar .chip {
+  min-height: 28px;
+  border-radius: 999px;
+}
+.composer-bar .hint {
+  padding-inline: 8px;
+}
+.chip.workspace {
+  max-width: 168px;
+}
+.chip.workspace[data-missing="true"] {
+  max-width: 220px;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.chip.workspace[data-missing="true"] .chip-dot {
+  background: var(--danger);
+}
+.ws-head[title*="不在了"] .ws-name,
+.ws-group:has(.ws-head[title*="已经不在了"]) .ws-name {
+  color: var(--danger);
+}
+.update-banner {
+  position: fixed;
+  left: 50%;
+  top: 52px;
+  translate: -50% 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(520px, calc(100vw - 32px));
+  padding: 8px 8px 8px 16px;
+  border-radius: 22px;
+  background: var(--glass);
+  color: var(--ink);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+}
+.update-banner p {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.35;
+  letter-spacing: -0.011em;
+}
+.update-banner .update-bar {
+  width: 72px;
+  flex: none;
+  margin: 0;
+  align-self: center;
+}
+.update-banner .primary {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: none;
+  font-family: var(--sans-medium);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+
+/* ---------- 切换：一次只有一个主角，位移 8–16px ---------- */
+
+@keyframes apple-enter-left {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes apple-enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes apple-banner {
+  from {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes apple-notice-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 对话 ↔ 编辑器：舞台从切换方向滑入。规则名不同，data-layout 一变就会重播。 */
+.app[data-layout="chat"] .stage {
+  animation: apple-enter-left var(--dur-page) var(--ease-standard) both;
+}
+.app[data-layout="editor"] .stage {
+  animation: apple-enter-right var(--dur-page) var(--ease-standard) both;
+}
+.app[data-layout="editor"] .editor-panel {
+  animation: apple-fade var(--dur-panel) var(--ease-enter) both;
+}
+
+/* 设置页从右侧进来；回到对话时舞台重新挂载，走上面的进入。 */
+.settings-page {
+  animation: apple-enter-right var(--dur-page) var(--ease-standard) both;
+}
+
+@keyframes apple-thread {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 换会话：对话列上浮 8px，输入条留在原地。启动时的第一次不播。 */
+.thread.is-entering {
+  animation: apple-thread var(--dur-panel) var(--ease-enter) both;
+}
+
+/* 工作台拉开时内容跟上栅格，页签切换时正文单独换一场。 */
+.app[data-layout="chat"][data-dock="open"] .sidebar-right {
+  animation: apple-fade var(--dur-panel) var(--ease-enter) both;
+}
+.rail-body {
+  animation: apple-enter-right var(--dur-fast) var(--ease-enter) both;
+}
+
+/* 换文件：编辑区淡入，页签本身不动。 */
+.code-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.code-stage.is-entering {
+  animation: apple-thread var(--dur-panel) var(--ease-enter) both;
+}
+.code-tab {
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.code-stage > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.session {
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.dock-tabs button {
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+
+.update-banner {
+  animation: apple-banner var(--dur-page) var(--ease-spring) both;
+}
+
+/* 设置分区：选中块滑到下一项。第一次落位不滑，避免打开设置时从顶上飞下来。 */
+.subnav-glider {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+}
+.subnav-glider[data-on="true"] {
+  opacity: 1;
+}
+.subnav-glider[data-move="true"] {
+  transition:
+    top var(--dur-panel) var(--ease-enter),
+    height var(--dur-panel) var(--ease-enter),
+    opacity var(--dur-fast) var(--ease-enter);
+}
+.subnav > button,
+.subnav .subnav-group,
+.subnav .settings-search {
+  position: relative;
+  z-index: 1;
+}
+.subnav > button[aria-current="true"] {
+  background: transparent;
+}
+
+.preview-mark {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  margin-left: 8px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+/* 引擎口径：百分比旁边再给一个压缩后的 token 数，别让它变成斜体 */
+.stats .gauge .stat-tokens {
+  margin-left: 3px;
+  font-family: var(--sans);
+  font-size: 10px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: color-mix(in srgb, currentColor 62%, transparent);
+}
+
+/* 开机：产品字标被一笔写出来。
+   用户做了什么：打开应用。画面表现：字标从左到右被写出来。帮助理解：它在启动，不是卡住。
+   一次转场只有一个主角，所以这里只有字标：没有进度条、没有副标题、没有加载圈。
+   产品字标保留自己那一条渐变（HIG 允许的例外），其余不再出现第二个颜色。 */
+.splash {
+  position: absolute;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--bg-deep);
+  contain: paint;
+  isolation: isolate;
+  will-change: opacity;
+}
+
+.splash-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+/* 缩放只放在这一层普通元素上：走合成器，不去重绘整张 SVG。
+   translateZ(0) 让它在起笔前就升成独立图层，第一帧不抖。 */
+.splash-frame {
+  width: clamp(300px, 46vw, 620px);
+  will-change: transform;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  animation: splash-settle 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: calc(var(--splash-write, 2560ms) + 60ms);
+}
+
+/* 字标本体：平时不露面，只是笔迹最后落成的那一下 */
+.splash-word {
+  font-family: "Segoe Script", "Ink Free", "Brush Script MT", "Lucida Handwriting", cursive;
+  font-size: 112px;
+  font-weight: 700;
+  fill: url(#splash-ink);
+  display: none;
+}
+
+/* 一支笔：细线，圆头，颜色就是字标的渐变。
+   笔迹先快后慢地收（Ease Out），收笔时线沉成字的粗细。 */
+.splash-pen {
+  fill: none;
+  stroke: url(#splash-ink);
+  stroke-width: 10;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1 4;
+  stroke-dashoffset: 1.02;
+  stroke-opacity: 0;
+  animation-name: splash-ink, splash-show, splash-thin;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1), linear,
+    cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation-fill-mode: both, both, both;
+}
+
+/* 字标这一层只负责把笔迹画出来；收气缩放交给外层 .splash-frame。 */
+.splash-pens {}
+
+@keyframes splash-settle {
+  from {
+    transform: scale(1.016);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes splash-ink {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes splash-thin {
+  to {
+    stroke-width: 15;
+  }
+}
+
+@keyframes splash-show {
+  from {
+    stroke-opacity: 0;
+  }
+  to {
+    stroke-opacity: 1;
+  }
+}
+
+.splash.is-leaving {
+  animation: splash-out 480ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes splash-out {
+  to {
+    opacity: 0;
+    transform: scale(1.012);
+  }
+}
+
+/* 减少动态效果：字标直接在那儿，只保留淡出。 */
+@media (prefers-reduced-motion: reduce) {
+  .splash-frame {
+    animation: none;
+  }
+  .splash-pens {
+    display: none;
+  }
+  .splash-word {
+    display: inline;
   }
 }

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createDir, listDirs, saveConfig } from "./api";
+import { EXIT_MS } from "./presence";
 import type { Config, DirListing } from "./types";
 
 const KEY = "arca-workspaces";
@@ -62,6 +63,23 @@ export function WorkspacePicker({
   const [creating, setCreating] = useState(false);
   const [folderName, setFolderName] = useState("");
   const [createBusy, setCreateBusy] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const exitTimer = useRef<number | null>(null);
+  // 退场：先让 apple-pop-out 播完 EXIT_MS（和 motion.css 的 --dur-exit 对齐），
+  // 再通知外层卸载；等待期间 pointer-events 已由 .is-closing 关掉，点不到。
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    exitTimer.current = window.setTimeout(onClose, EXIT_MS);
+  }, [onClose]);
+  useEffect(
+    () => () => {
+      if (exitTimer.current) window.clearTimeout(exitTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     setTyped(initial);
@@ -111,11 +129,11 @@ export function WorkspacePicker({
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") requestClose();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [requestClose]);
 
   const added = config.workspaces?.length ? config.workspaces : [config.workspace];
   const same = (left: string, right: string) =>
@@ -131,7 +149,7 @@ export function WorkspacePicker({
         const next = await saveConfig({ workspace: destination });
         setRecent(rememberWorkspace(next.workspace));
         onChanged(next);
-        onClose();
+        requestClose();
       } catch (error) {
         setError(error instanceof Error ? error.message : "换不过去");
       } finally {
@@ -144,7 +162,7 @@ export function WorkspacePicker({
       setError("");
       try {
         await onMove?.(destination);
-        onClose();
+        requestClose();
       } catch (error) {
         setError(error instanceof Error ? error.message : "没有移到这个文件夹");
       } finally {
@@ -152,8 +170,12 @@ export function WorkspacePicker({
       }
       return;
     }
+    // 已经挂上了：当成成功处理（记住它 + 让外层刷新并关掉弹窗）。
+    // 只留一句红字的话，侧栏并不会因为“已经在列表里”多出任何东西，看着就像点了没反应。
     if (mode === "add" && added.some((item) => same(item, destination))) {
-      setError("这个文件夹已经在列表里了。");
+      setError("");
+      setRecent(rememberWorkspace(destination));
+      onChanged(config);
       return;
     }
     setBusy(true);
@@ -198,15 +220,15 @@ export function WorkspacePicker({
   const trail = crumbs(listing?.path ?? target);
 
   return (
-    <div className="ws-backdrop" role="presentation" onClick={onClose}>
-      <div className="ws-pop" role="dialog" aria-modal="true" aria-label="选择工作区" onClick={(event) => event.stopPropagation()}>
+    <div className={`ws-backdrop${closing ? " is-closing" : ""}`} role="presentation" onClick={requestClose}>
+      <div className={`ws-pop${closing ? " is-closing" : ""}`} role="dialog" aria-modal="true" aria-label="选择工作区" onClick={(event) => event.stopPropagation()}>
         <header>
           <strong>{mode === "add" ? "再挂一个文件夹" : mode === "move" ? "这个对话的文件放在哪" : mode === "default" ? "新对话默认放在哪个文件夹" : "工作区"}</strong>
           <div className="ws-head-acts">
             <button className="text-button" type="button" onClick={() => setCreating((value) => !value)}>
               新建文件夹
             </button>
-            <button className="icon-button" type="button" aria-label="关闭" onClick={onClose}>
+            <button className="icon-button" type="button" aria-label="关闭" onClick={requestClose}>
               <CloseIcon />
             </button>
           </div>
@@ -349,7 +371,7 @@ export function WorkspacePicker({
           <span className="ws-target" title={target}>
             {target}
           </span>
-          <button className="ghost" type="button" onClick={onClose}>
+          <button className="ghost" type="button" onClick={requestClose}>
             取消
           </button>
           <button

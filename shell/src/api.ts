@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  ChatMessage,
   Config,
   DirListing,
   Drive,
@@ -11,8 +12,10 @@ import type {
   ModePreset,
   ModelProfile,
   NapcatStatus,
+  McpList,
   PluginList,
   ProbeResult,
+  QueuedMessage,
   QuickIcon,
   Session,
   UsageSummary,
@@ -21,6 +24,16 @@ import type {
 async function readError(response: Response) {
   const body = (await response.json().catch(() => null)) as { error?: string } | null;
   return body?.error || `请求失败 ${response.status}`;
+}
+
+export async function announceTab(id: string) {
+  const response = await fetch("/api/tabs", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!response.ok) return { peers: 0 };
+  return (await response.json()) as { peers: number };
 }
 
 export async function listSessions() {
@@ -136,15 +149,16 @@ export async function listFiles(rel: string, ws = 0) {
   return (await response.json()) as FileListing;
 }
 
-export type FoundFile = { path: string; name: string; size: number };
+export type FoundFile = { path: string; name: string; size: number; rel?: string; kind?: "file" | "dir" };
 
-export async function findFiles(query: string) {
-  const response = await fetch(`/api/files/find?q=${encodeURIComponent(query)}`);
+export async function findFiles(query: string, options?: { dirs?: boolean }) {
+  const dirs = options?.dirs ? "&dirs=1" : "";
+  const response = await fetch(`/api/files/find?q=${encodeURIComponent(query)}${dirs}`);
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as { files: FoundFile[] };
 }
 
-export type FileText = { path: string; text: string; size: number };
+export type FileText = { path: string; text: string; size: number; mtimeMs: number };
 
 export async function readFile(rel: string) {
   const response = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
@@ -152,14 +166,30 @@ export async function readFile(rel: string) {
   return (await response.json()) as FileText;
 }
 
-export async function writeFile(rel: string, text: string) {
+/** 保存时磁盘上那一版已经变了：交给界面让用户选「重新载入」还是「覆盖」。 */
+export class FileConflict extends Error {
+  constructor(
+    message: string,
+    readonly mtimeMs?: number,
+    readonly gone = false,
+  ) {
+    super(message);
+    this.name = "FileConflict";
+  }
+}
+
+export async function writeFile(rel: string, text: string, baseMtime?: number) {
   const response = await fetch("/api/file", {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: rel, text }),
+    body: JSON.stringify({ path: rel, text, ...(typeof baseMtime === "number" ? { baseMtime } : {}) }),
   });
+  if (response.status === 409) {
+    const data = (await response.json().catch(() => null)) as { error?: string; mtimeMs?: number; gone?: boolean } | null;
+    throw new FileConflict(data?.error ?? "文件被别处改过", data?.mtimeMs, Boolean(data?.gone));
+  }
   if (!response.ok) throw new Error(await readError(response));
-  return (await response.json()) as { ok: boolean; path: string; size: number };
+  return (await response.json()) as { ok: boolean; path: string; size: number; mtimeMs: number };
 }
 
 /** 工作区文件的原始地址，图片、视频、PDF、网页预览都用它 */
@@ -167,14 +197,21 @@ export function rawUrl(rel: string) {
   return `/api/raw?path=${encodeURIComponent(rel)}`;
 }
 
-/** 交给系统默认程序打开：工作区文件或 http(s) 网址 */
-export async function openExternal(target: { path?: string; href?: string }) {
+/** 交给系统默认程序打开：工作区文件或 http(s) 网址；也可以指定程序或交给文件管理器 */
+export async function openExternal(target: { path?: string; href?: string; app?: string; mode?: "explorer" }) {
   const response = await fetch("/api/open", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(target),
   });
   if (!response.ok) throw new Error(await readError(response));
+}
+
+/** 这台机器上真装了的、能打开该文件的程序 */
+export async function listOpeners(rel: string) {
+  const response = await fetch(`/api/openers?path=${encodeURIComponent(rel)}`);
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as { apps: { id: string; name: string }[] };
 }
 
 export async function listDirs(abs: string) {
@@ -213,7 +250,8 @@ export async function togglePlugin(id: string, enabled: boolean) {
   const response = await fetch(`/api/plugins/${encodeURIComponent(id)}`, {
     method: "PATCH",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ enabled }),
+    // 后端要求启用插件必须带 confirm：开关本身就是用户的明确动作，这里如实带上。
+    body: JSON.stringify({ enabled, confirm: enabled }),
   });
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as PluginList;
@@ -223,6 +261,62 @@ export async function removePlugin(id: string) {
   const response = await fetch(`/api/plugins/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as PluginList;
+}
+
+export async function listMcp() {
+  const response = await fetch("/api/mcp");
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as McpList;
+}
+
+export async function addMcp(body: { name: string; command: string; args: string; env: string; enabled?: boolean }) {
+  const response = await fetch("/api/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      name: body.name,
+      command: body.command,
+      args: body.args,
+      env: envObject(body.env),
+      enabled: body.enabled === true,
+    }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as McpList;
+}
+
+export async function updateMcp(id: string, patch: { enabled?: boolean }) {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as McpList;
+}
+
+export async function reloadMcp(id: string) {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(id)}/reload`, { method: "POST" });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as McpList;
+}
+
+export async function removeMcp(id: string) {
+  const response = await fetch(`/api/mcp/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as McpList;
+}
+
+function envObject(text: string) {
+  const env: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1);
+  }
+  return env;
 }
 
 export async function getEngine(sessionId: string) {
@@ -275,8 +369,11 @@ export async function saveConfig(patch: {
   quickIcons?: QuickIcon[] | null;
   modePresets?: ModePreset[];
   defaultPreset?: string;
+  verify?: { mode: "off" | "auto" | "command"; command: string };
+  edits?: { review: boolean };
   engine?: "bili" | "local";
   fileOpen?: "builtin" | "system" | "ask";
+  theme?: "light" | "runlite";
   qq?: {
     enabled?: boolean;
     baseUrl?: string;
@@ -334,7 +431,7 @@ export async function answerQuestion(sessionId: string, id: string, answer: stri
 export async function testQq(userId?: string) {
   const response = await fetch("/api/qq/test", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-arca-qq-test": "1" },
     body: JSON.stringify({ userId }),
   });
   if (!response.ok) throw new Error(await readError(response));
@@ -352,6 +449,41 @@ export async function napcatAction(action: "start" | "stop" | "restart" | "open"
   const response = await fetch(`/api/napcat/${action}`, { method: "POST" });
   if (!response.ok) throw new Error(await readError(response));
   return (await response.json()) as { note?: string; url?: string; started?: boolean; stopped?: boolean; restarted?: boolean };
+}
+
+export async function shareWatch(sessionId: string) {
+  const response = await fetch(`/api/sessions/${sessionId}/watch`, { method: "POST" });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as { token: string; port: number; urls: string[] };
+}
+
+export async function stopWatch(sessionId: string) {
+  const response = await fetch(`/api/sessions/${sessionId}/watch`, { method: "DELETE" });
+  if (!response.ok) throw new Error(await readError(response));
+}
+
+export async function stopSession(sessionId: string) {
+  const response = await fetch(`/api/sessions/${sessionId}/stop`, { method: "POST" });
+  if (!response.ok) throw new Error(await readError(response));
+}
+
+export async function settleReview(sessionId: string, action: "keep" | "discard", paths?: string[]) {
+  const response = await fetch(`/api/sessions/${sessionId}/review`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, paths }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as { session: Session; reverted?: string[]; skipped?: string[] };
+}
+
+export async function rememberNote(text: string, sessionId?: string) {
+  const response = await fetch("/api/memory", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, sessionId }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
 }
 
 export async function decide(sessionId: string, toolId: string, approved: boolean, remember = false) {
@@ -383,6 +515,28 @@ export async function streamMessage(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let seenDone = false;
+
+  const handle = (chunk: string) => {
+    if (!chunk.trim()) return;
+    const event = chunk.match(/^event: ?(.*)$/m)?.[1] ?? "message";
+    const data = chunk
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .join("\n");
+    let parsed: Record<string, unknown> = {};
+    if (data) {
+      try {
+        parsed = JSON.parse(data) as Record<string, unknown>;
+      } catch {
+        // 单帧坏了就跳过：一个断帧不该让整条回答作废。
+        return;
+      }
+    }
+    if (event === "done") seenDone = true;
+    onEvent(event, parsed);
+  };
 
   while (true) {
     const { value, done } = await reader.read();
@@ -390,17 +544,45 @@ export async function streamMessage(
     buffer += decoder.decode(value, { stream: true });
     const chunks = buffer.split("\n\n");
     buffer = chunks.pop() ?? "";
-    for (const chunk of chunks) {
-      if (!chunk.trim()) continue;
-      const event = chunk.match(/^event: ?(.*)$/m)?.[1] ?? "message";
-      const data = chunk
-        .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trim())
-        .join("\n");
-      onEvent(event, data ? (JSON.parse(data) as Record<string, unknown>) : {});
-    }
+    for (const chunk of chunks) handle(chunk);
   }
+  // 收尾：最后一帧可能没有尾部空行。
+  buffer += decoder.decode();
+  if (buffer.trim()) handle(buffer);
+  if (!seenDone && !signal?.aborted) {
+    throw new Error("连接中断了：没有等到这次回答的结束标记。");
+  }
+}
+
+// 回合进行中补一句话：排队（这一轮结束后发）或插话（这一轮的下一个步骤带上）。
+export async function queueMessage(
+  sessionId: string,
+  text: string,
+  kind: "queue" | "steer",
+  mode?: Mode,
+  drive?: Drive,
+  attachments: string[] = [],
+) {
+  const response = await fetch(`/api/sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, mode, drive, attachments, interject: kind === "steer" }),
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return (await response.json()) as {
+    queued?: QueuedMessage;
+    queue: QueuedMessage[];
+    steered?: boolean;
+    message?: ChatMessage;
+  };
+}
+
+export async function dropQueued(sessionId: string, id?: string) {
+  const response = await fetch(`/api/sessions/${sessionId}/queue${id ? `/${encodeURIComponent(id)}` : ""}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) throw new Error(await readError(response));
+  return ((await response.json()) as { queue: QueuedMessage[] }).queue ?? [];
 }
 
 // 会话长连接：桌面挂上它，QQ 通道、别的窗口在同一会话里跑出的回合都会推过来。
@@ -426,20 +608,35 @@ const LIVE_EVENTS = [
 export function sessionStream(
   sessionId: string,
   onEvent: (event: string, data: Record<string, unknown>) => void,
+  onOffline?: (offline: boolean) => void,
 ) {
   const source = new EventSource(`/api/sessions/${sessionId}/stream`);
   const handlers: Array<[string, EventListener]> = [];
+  // 连接层的断线只记一次，别让 3 秒一轮的重连刷满控制台。
+  let offline = false;
   for (const name of LIVE_EVENTS) {
     const handler: EventListener = (message) => {
+      const raw = (message as MessageEvent).data as unknown;
+      // EventSource 自己断线、重连时也派发 error，这种事件没有 data：
+      // 那是连接层的事，不是后端报的错，不能当「运行失败」弹出来。
+      if (name === "error" && typeof raw !== "string") {
+        if (!offline) {
+          offline = true;
+          console.warn(`[live] 会话 ${sessionId.slice(0, 8)} 的长连接断了，正在自动重连；这不是后端报错。`);
+        }
+        onOffline?.(true);
+        return;
+      }
       let data: Record<string, unknown> = {};
-      const raw = (message as MessageEvent).data;
-      if (raw) {
+      if (typeof raw === "string" && raw) {
         try {
           data = JSON.parse(raw) as Record<string, unknown>;
         } catch {
           data = {};
         }
       }
+      offline = false;
+      onOffline?.(false);
       onEvent(name, data);
     };
     source.addEventListener(name, handler);

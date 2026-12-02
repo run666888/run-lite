@@ -1,3 +1,4 @@
+import { stripDriveMarks } from "./text";
 import type { ToolCard } from "./types";
 
 export type LiveState = {
@@ -44,7 +45,7 @@ export function begin(sessionId: string, assistantId: string) {
 export function appendText(sessionId: string, chunk: string) {
   const live = lives.get(sessionId);
   if (!live) return;
-  live.text += chunk;
+  live.text = stripDriveMarks(live.text + chunk);
   if (frames.has(sessionId)) return;
   frames.add(sessionId);
   requestAnimationFrame(() => {

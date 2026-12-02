@@ -95,4 +95,85 @@ monaco.editor.defineTheme("runlite", {
   },
 });
 
+const compiler = {
+  allowNonTsExtensions: true,
+  allowJs: true,
+  jsx: monaco.languages.typescript.JsxEmit.React,
+  target: monaco.languages.typescript.ScriptTarget.Latest,
+  moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
+};
+monaco.languages.typescript.typescriptDefaults.setCompilerOptions(compiler);
+monaco.languages.typescript.javascriptDefaults.setCompilerOptions(compiler);
+monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
+monaco.languages.typescript.typescriptDefaults.setEagerModelSync(true);
+
+function waitFor(token: { isCancellationRequested: boolean; onCancellationRequested: (fn: () => void) => void }, ms: number) {
+  return new Promise<void>((resolve) => {
+    if (token.isCancellationRequested) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    token.onCancellationRequested(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+const inlineProvider = {
+  async provideInlineCompletions(
+    model: monaco.editor.ITextModel,
+    position: monaco.Position,
+    _context: monaco.languages.InlineCompletionContext,
+    token: monaco.CancellationToken,
+  ) {
+    const file = model.uri.path.replace(/^\/run-lite\//, "");
+    if (/\.env($|\.)/i.test(file)) return { items: [] };
+    const line = model.getLineContent(position.lineNumber);
+    if (line.slice(position.column - 1).trim()) return { items: [] };
+    if (line.slice(0, position.column - 1).trim().length < 2) return { items: [] };
+    await waitFor(token, 450);
+    if (token.isCancellationRequested) return { items: [] };
+    const offset = model.getOffsetAt(position);
+    const text = model.getValue();
+    const controller = new AbortController();
+    token.onCancellationRequested(() => controller.abort());
+    try {
+      const response = await fetch("/api/complete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          path: file,
+          language: model.getLanguageId(),
+          prefix: text.slice(Math.max(0, offset - 1800), offset),
+          suffix: text.slice(offset, offset + 600),
+        }),
+        signal: controller.signal,
+      });
+      if (!response.ok) return { items: [] };
+      const data = (await response.json()) as { text?: string };
+      const insertText = String(data.text ?? "");
+      if (!insertText.trim()) return { items: [] };
+      const end = model.getLineMaxColumn(position.lineNumber);
+      return {
+        items: [
+          {
+            insertText,
+            range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, end),
+          },
+        ],
+      };
+    } catch {
+      return { items: [] };
+    }
+  },
+  freeInlineCompletions() {},
+};
+
+for (const language of new Set(Object.values(LANGUAGES))) {
+  monaco.languages.registerInlineCompletionsProvider(language, inlineProvider);
+}
+
 export { monaco };

@@ -1,17 +1,23 @@
 import { useEffect, useState } from "react";
 import {
+  addMcp,
   getEngine,
   getHandoff,
   installPlugin,
+  listMcp,
   listPlugins,
   openExternal,
+  reloadMcp,
+  removeMcp,
   removePlugin,
   saveConfig,
   testModel,
   togglePlugin,
+  updateMcp,
 } from "./api";
 import { FileIcon, FolderIcon, GaugeIcon } from "./icons";
 import { formatSize } from "./tree";
+import { stripDriveMarks } from "./text";
 import type {
   ChatMessage,
   Config,
@@ -24,6 +30,7 @@ import type {
   ModePreset,
   PendingQuestion,
   PlanStep,
+  McpList,
   PluginList,
   QuickIcon,
   SubagentRun,
@@ -32,8 +39,12 @@ import type {
   UsageSummary,
 } from "./types";
 
+// 「继续 n/m」是生成进度，不放进本轮操作列表。
 function summarizeSteps(steps: PlanStep[]) {
-  const visible = steps.filter((step) => !["记下要求", "模型流式回复", "整理回复"].includes(step.label));
+  const visible = steps.filter((step) => {
+    if (step.id === "drive" || step.id.startsWith("drive-")) return false;
+    return !["记下要求", "模型流式回复", "整理回复"].includes(step.label);
+  });
   const grouped = new Map<string, { id: string; label: string; state: PlanStep["state"]; count: number }>();
   for (const step of visible) {
     const item = grouped.get(step.label);
@@ -346,6 +357,7 @@ export function ContextPane({
   if (!view) {
     return <p className="dock-empty">暂无上下文。</p>;
   }
+  const biliStats = engine?.stats ?? engine?.bili ?? null;
   const pct = Math.min(100, Math.round(view.pressure * 100));
   const q = query.trim().toLowerCase();
   const blocks = view.blocks.filter((block) => !q || block.id.includes(q) || block.summary.toLowerCase().includes(q));
@@ -438,16 +450,21 @@ export function ContextPane({
         <i style={{ width: `${pct}%` }} data-hot={view.nudge === "空闲" ? "false" : "true"} />
       </div>
       <p className="context-stat">
-        {view.visibleTokens} / {view.limit} · {pct}% · {view.nudge}
+        {view.source === "engine" ? "压缩后 " : ""}
+        {view.source === "estimate"
+          ? "bili 还没回报这一轮用量，百分比先不显示"
+          : `${Math.round(view.visibleTokens)} / ${view.limit} · ${pct}% · ${view.nudge}`}
       </p>
       <p className="file-hint">
-        文本 {view.textTokens} · 工具 {view.toolTokens} · 摘要 {view.summaryTokens} · 已收起 {view.shadowedTokens}
+        {view.source === "engine" && typeof view.rawTokens === "number"
+          ? `压缩前约 ${view.rawTokens} token（本地估算）· 引擎 ${view.engineBlocks ?? 0} 块`
+          : `文本 ${view.textTokens} · 工具 ${view.toolTokens} · 摘要 ${view.summaryTokens} · 已收起 ${view.shadowedTokens}`}
       </p>
       {engineOn && (
         <p className="file-hint engine-stat">
           {engine
             ? engine.running
-              ? `billion-context ${engine.version} · ${engine.stats?.contextTokens ?? 0} / ${engine.stats?.contextWindow ?? "?"} token · ${engine.stats?.blocks ?? 0} 块 · 命中 ${Math.round(engine.stats?.cacheHitPct ?? 0)}%`
+              ? `billion-context ${engine.version} · ${Math.round(biliStats?.contextTokens ?? 0)} / ${biliStats?.contextWindow ?? "?"} token · ${biliStats?.blocks ?? 0} 块 · 命中 ${Math.round(biliStats?.cacheHitPct ?? 0)}%`
               : engine.state === "error"
                 ? `billion-context 没起来：${engine.error || "未知错误"}`
                 : "billion-context 未启动"
@@ -496,7 +513,7 @@ export function ContextPane({
                             <b>
                               #{message.seq} {roleLabel(message.role)}
                             </b>
-                            <pre>{String(message.content ?? "").slice(0, 800)}</pre>
+                            <pre>{stripDriveMarks(String(message.content ?? ""), true).slice(0, 800)}</pre>
                           </div>
                         ))}
                       </div>
@@ -732,7 +749,50 @@ export function ToolView({
           </button>
         )}
       </div>
+      {tool.verify && <VerifyStrip verify={tool.verify} onOpenFile={onOpenFile} />}
       {open && tool.detail && <pre className="tool-detail">{tool.detail}</pre>}
+    </div>
+  );
+}
+
+function VerifyStrip({
+  verify,
+  onOpenFile,
+}: {
+  verify: NonNullable<ToolCard["verify"]>;
+  onOpenFile?: (path: string) => void;
+}) {
+  const items = verify.items ?? [];
+  return (
+    <div className="verify" data-state={verify.state}>
+      <p className="verify-line">
+        <span>验收</span>
+        <em>{verify.summary}</em>
+      </p>
+      {items.length > 0 && (
+        <ul>
+          {items.map((item) => {
+            const where = `${item.file}:${item.line}`;
+            const body = (
+              <>
+                <b>{where}</b>
+                <span>{item.message}</span>
+              </>
+            );
+            return (
+              <li key={`${where}:${item.message}`}>
+                {onOpenFile ? (
+                  <button type="button" onClick={() => onOpenFile(item.file)}>
+                    {body}
+                  </button>
+                ) : (
+                  <div>{body}</div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }
@@ -753,9 +813,10 @@ export function ProcessGroup({
 }) {
   const [open, setOpen] = useState(false);
   const waiting = tools.some((tool) => tool.state === "need_approval");
+  const verifyFail = tools.some((tool) => tool.verify?.state === "fail" || tool.verify?.state === "error");
   useEffect(() => {
-    if (waiting) setOpen(true);
-  }, [waiting]);
+    if (waiting || verifyFail) setOpen(true);
+  }, [waiting, verifyFail]);
   if (!tools.length) return null;
   const settled = tools.filter((tool) => tool.state !== "running" && tool.state !== "need_approval").length;
   return (
@@ -763,7 +824,9 @@ export function ProcessGroup({
       <button type="button" className="process-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <span className="process-dot" data-running={running ? "true" : "false"} />
         <b>过程</b>
-        <span>{running ? `进行中 ${settled}/${tools.length}` : `${tools.length} 步`}</span>
+        <span>
+          {running ? `进行中 ${settled}/${tools.length}` : verifyFail ? "验收没过" : `${tools.length} 步`}
+        </span>
         <i>{open ? "收起" : "展开"}</i>
       </button>
       {open && (
@@ -794,12 +857,11 @@ function formatDuration(from: number, to?: number) {
 }
 
 export function AgentsPane({ agents }: { agents: SubagentRun[] }) {
-  const [mode, setMode] = useState<"fleet" | "list">("fleet");
   const [openId, setOpenId] = useState<string | null>(null);
   if (!agents.length) {
     return (
       <div className="agents-pane">
-        <p className="dock-empty">暂无子智能体。</p>
+        <p className="dock-empty">还没有分出去的任务。</p>
       </div>
     );
   }
@@ -807,96 +869,44 @@ export function AgentsPane({ agents }: { agents: SubagentRun[] }) {
   const done = agents.filter((agent) => agent.state === "done");
   const failed = agents.filter((agent) => agent.state === "error");
   const tokens = agents.reduce((sum, agent) => sum + (agent.tokens || 0), 0);
+  const groups = [
+    { id: "running", title: "进行中", items: running },
+    { id: "done", title: "完成", items: done },
+    { id: "error", title: "没有完成", items: failed },
+  ].filter((group) => group.items.length > 0);
   return (
     <div className="agents-pane">
       <div className="agents-head">
-        <div>
-          <strong>{agents.length} 个子智能体</strong>
-          <small>
-            进行中 {running.length} · 完成 {done.length} · 出错 {failed.length} · 约 {formatTokens(tokens)} token
-          </small>
-        </div>
-        <div className="seg">
-          <button type="button" aria-pressed={mode === "fleet"} onClick={() => setMode("fleet")}>
-            编队
-          </button>
-          <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")}>
-            列表
-          </button>
-        </div>
+        <strong>分头进行</strong>
+        <small>
+          {running.length} 进行中 · {done.length} 完成
+          {failed.length ? ` · ${failed.length} 没有完成` : ""} · {formatTokens(tokens)} token
+        </small>
       </div>
-      {mode === "fleet" ? (
-        <>
-          <div className="fleet">
-            <FleetColumn title="进行中" agents={running} openId={openId} onToggle={setOpenId} />
-            <FleetColumn title="已完成" agents={done} openId={openId} onToggle={setOpenId} />
-            <FleetColumn title="出错了" agents={failed} openId={openId} onToggle={setOpenId} />
-          </div>
-          {agents
-            .filter((agent) => agent.id === openId)
-            .map((agent) => (
-              <AgentDetail key={agent.id} agent={agent} />
+      {groups.map((group) => (
+        <section className="agent-group" key={group.id}>
+          <h4>{group.title}</h4>
+          <ul>
+            {group.items.map((agent) => (
+              <li key={agent.id} data-state={agent.state} data-open={openId === agent.id ? "true" : "false"}>
+                <button
+                  type="button"
+                  aria-expanded={openId === agent.id}
+                  onClick={() => setOpenId(openId === agent.id ? null : agent.id)}
+                >
+                  <span>{agent.task}</span>
+                  <small>
+                    {formatDuration(agent.startedAt, agent.endedAt)}
+                    {agent.tokens ? ` · ${formatTokens(agent.tokens)}` : ""}
+                  </small>
+                </button>
+                {openId === agent.id && <AgentDetail agent={agent} />}
+              </li>
             ))}
-        </>
-      ) : (
-        <ul className="agent-list">
-          {agents.map((agent) => (
-            <li key={agent.id} data-state={agent.state} data-open={openId === agent.id}>
-              <button type="button" onClick={() => setOpenId(openId === agent.id ? null : agent.id)}>
-                <span>{agent.task}</span>
-                <small>{agentState(agent.state)}</small>
-              </button>
-              {openId === agent.id && <AgentDetail agent={agent} />}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function agentState(state: SubagentRun["state"]) {
-  if (state === "running") return "进行中";
-  if (state === "done") return "完成";
-  return "出错";
-}
-
-function FleetColumn({
-  title,
-  agents,
-  openId,
-  onToggle,
-}: {
-  title: string;
-  agents: SubagentRun[];
-  openId: string | null;
-  onToggle: (id: string | null) => void;
-}) {
-  return (
-    <section className="fleet-column">
-      <h4>
-        {title}
-        <em>{agents.length}</em>
-      </h4>
-      {agents.length === 0 && <p className="fleet-empty">空着</p>}
-      {agents.map((agent) => (
-        <button
-          key={agent.id}
-          type="button"
-          className="agent-card"
-          data-state={agent.state}
-          aria-expanded={openId === agent.id}
-          onClick={() => onToggle(openId === agent.id ? null : agent.id)}
-        >
-          <span className="agent-task">{agent.task}</span>
-          <small>
-            {agent.model || "本机技能"} · {formatDuration(agent.startedAt, agent.endedAt)}
-            {agent.tokens ? ` · ${formatTokens(agent.tokens)} token` : ""}
-          </small>
-          {agent.summary && <em>{agent.summary}</em>}
-        </button>
+          </ul>
+        </section>
       ))}
-    </section>
+    </div>
   );
 }
 
@@ -1125,9 +1135,12 @@ export function Think({ text }: { text: string }) {
 export function QuestionCard({
   question,
   onAnswer,
+  closing = false,
 }: {
   question: PendingQuestion;
   onAnswer: (answer: string) => void;
+  /** 关闭动画进行中：卡片只淡出，不再接受点击 */
+  closing?: boolean;
 }) {
   const [custom, setCustom] = useState(false);
   const [value, setValue] = useState("");
@@ -1137,7 +1150,7 @@ export function QuestionCard({
     onAnswer(text);
   };
   return (
-    <div className="question-card" role="group" aria-label="待确认的选择">
+    <div className={`question-card${closing ? " is-closing" : ""}`} role="group" aria-label="待确认的选择">
       <div className="question-head">
         <span className="question-kicker">
           <i aria-hidden="true" />
@@ -1199,17 +1212,6 @@ const QUICK_KIND_LABEL: Record<QuickIcon["kind"], string> = {
   prompt: "填入提示词",
 };
 
-const DOCK_OPTIONS: [string, string][] = [
-  ["goal", "目标"],
-  ["plan", "计划"],
-  ["files", "文件夹"],
-  ["code", "查看"],
-  ["context", "上下文"],
-  ["agents", "智能体"],
-  ["skills", "技能"],
-  ["model", "模型"],
-];
-
 const SETTINGS_OPTIONS: [string, string][] = [
   ["general", "通用"],
   ["model", "模型接入"],
@@ -1218,21 +1220,6 @@ const SETTINGS_OPTIONS: [string, string][] = [
   ["usage", "用量"],
   ["workspace", "工作区"],
   ["about", "关于与状态"],
-];
-
-const EMOJI = [
-  "＋", "▤", "▣", "◧", "⬡", "▦", "⚙", "✳", "✦", "⌘", "☰", "◐",
-  "▥", "❖", "✎", "🔍", "📁", "💬", "🌐", "🧠", "📌", "▶", "✓", "⚡",
-];
-
-const DEFAULT_ICONS: QuickIcon[] = [
-  { id: "quick-new", label: "新对话", icon: "＋", kind: "new", value: "" },
-  { id: "quick-files", label: "文件夹", icon: "▤", kind: "dock", value: "files" },
-  { id: "quick-code", label: "查看", icon: "▣", kind: "dock", value: "code" },
-  { id: "quick-context", label: "上下文", icon: "◧", kind: "dock", value: "context" },
-  { id: "quick-agents", label: "智能体", icon: "⬡", kind: "dock", value: "agents" },
-  { id: "quick-usage", label: "用量", icon: "▦", kind: "settings", value: "usage" },
-  { id: "quick-settings", label: "设置", icon: "⚙", kind: "settings", value: "" },
 ];
 
 export function QuickIcons({
@@ -1274,200 +1261,8 @@ export function QuickIcons({
   );
 }
 
-export function IconsEditor({
-  icons,
-  error,
-  onSave,
-  onClose,
-}: {
-  icons: QuickIcon[];
-  error?: string;
-  onSave: (icons: QuickIcon[]) => void;
-  onClose: () => void;
-}) {
-  const [draft, setDraft] = useState<QuickIcon[]>(() => icons.map((icon) => ({ ...icon })));
-  const [selected, setSelected] = useState(0);
-  const [emojiOpen, setEmojiOpen] = useState(false);
-
-  const current = draft[selected];
-  const update = (patch: Partial<QuickIcon>) => {
-    setDraft((list) => list.map((item, index) => (index === selected ? { ...item, ...patch } : item)));
-  };
-  const add = () => {
-    if (draft.length >= 12) return;
-    const next: QuickIcon = { id: `quick-${Date.now()}`, label: "新快捷", icon: "◇", kind: "dock", value: "plan" };
-    setDraft((list) => [...list, next]);
-    setSelected(draft.length);
-    setEmojiOpen(false);
-  };
-  const remove = () => {
-    if (draft.length <= 1) return;
-    setDraft((list) => list.filter((_, index) => index !== selected));
-    setSelected((value) => Math.max(0, Math.min(value, draft.length - 2)));
-  };
-  const move = (direction: number) => {
-    const target = selected + direction;
-    if (target < 0 || target >= draft.length) return;
-    setDraft((list) => {
-      const next = [...list];
-      [next[selected], next[target]] = [next[target], next[selected]];
-      return next;
-    });
-    setSelected(target);
-  };
-  const reset = () => {
-    setDraft(DEFAULT_ICONS.map((icon) => ({ ...icon })));
-    setSelected(0);
-  };
-  const save = () => {
-    onSave(
-      draft.map((icon, index) => ({
-        ...icon,
-        id: icon.id || `quick-${index}`,
-        label: icon.label.trim().slice(0, 12) || "快捷",
-        icon: icon.icon.trim().slice(0, 8) || "◇",
-      })),
-    );
-  };
-
-  return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="icons-editor" role="dialog" aria-modal="true" aria-label="自定义快捷图标" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="editor-head">
-          <b>自定义快捷图标</b>
-          <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}>
-            ×
-          </button>
-        </div>
-        <div className="editor-body">
-          <div className="editor-list">
-            {draft.map((icon, index) => (
-              <button
-                key={icon.id}
-                type="button"
-                className="editor-row"
-                aria-pressed={index === selected}
-                onClick={() => {
-                  setSelected(index);
-                  setEmojiOpen(false);
-                }}
-              >
-                <b>{icon.icon}</b>
-                <span>{icon.label}</span>
-                <small>{QUICK_KIND_LABEL[icon.kind]}</small>
-              </button>
-            ))}
-            {draft.length < 12 && (
-              <button type="button" className="editor-row editor-add" onClick={add}>
-                <b>＋</b>
-                <span>添加一个</span>
-                <small>最多 12 个</small>
-              </button>
-            )}
-          </div>
-          {current && (
-            <div className="editor-form">
-              <label>
-                <span>图标</span>
-                <div className="icon-picker">
-                  <input value={current.icon} maxLength={8} onChange={(event) => update({ icon: event.target.value })} />
-                  <button type="button" className="ghost" onClick={() => setEmojiOpen((value) => !value)}>
-                    {emojiOpen ? "收起" : "选图标"}
-                  </button>
-                </div>
-              </label>
-              {emojiOpen && (
-                <div className="emoji-grid">
-                  {EMOJI.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      aria-label={emoji}
-                      onClick={() => {
-                        update({ icon: emoji });
-                        setEmojiOpen(false);
-                      }}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <label>
-                <span>名称</span>
-                <input value={current.label} maxLength={12} onChange={(event) => update({ label: event.target.value })} />
-              </label>
-              <label>
-                <span>动作</span>
-                <select value={current.kind} onChange={(event) => update({ kind: event.target.value as QuickIcon["kind"], value: "" })}>
-                  {(Object.keys(QUICK_KIND_LABEL) as QuickIcon["kind"][]).map((kind) => (
-                    <option key={kind} value={kind}>
-                      {QUICK_KIND_LABEL[kind]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span>参数</span>
-                {current.kind === "settings" ? (
-                  <select value={current.value || "general"} onChange={(event) => update({ value: event.target.value })}>
-                    {SETTINGS_OPTIONS.map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                ) : current.kind === "dock" ? (
-                  <select value={current.value} onChange={(event) => update({ value: event.target.value })}>
-                    {DOCK_OPTIONS.map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                ) : current.kind === "url" || current.kind === "file" || current.kind === "folder" || current.kind === "prompt" ? (
-                  <input
-                    value={current.value}
-                    placeholder={current.kind === "url" ? "https://…" : current.kind === "prompt" ? "要填入输入框的文字" : "相对工作区的路径"}
-                    onChange={(event) => update({ value: event.target.value })}
-                  />
-                ) : (
-                  <em className="editor-note">不需要参数</em>
-                )}
-              </label>
-              <div className="editor-actions">
-                <button type="button" className="ghost" onClick={() => move(-1)} disabled={selected === 0}>
-                  上移
-                </button>
-                <button type="button" className="ghost" onClick={() => move(1)} disabled={selected === draft.length - 1}>
-                  下移
-                </button>
-                <button type="button" className="ghost" onClick={remove} disabled={draft.length <= 1}>
-                  删除
-                </button>
-                <button type="button" className="ghost" onClick={reset}>
-                  恢复默认
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-        {error && <p className="editor-error">{error}</p>}
-        <div className="editor-foot">
-          <button type="button" className="ghost" onClick={onClose}>
-            取消
-          </button>
-          <button type="button" className="primary" onClick={save}>
-            保存
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 const MODE_LABEL: Record<Mode, string> = { ask: "询问", approve: "批准", auto: "自动" };
-const DRIVE_LABEL: Record<Drive, string> = { once: "一次", task: "任务推进", create: "创造模式", plan: "只出方案" };
+const DRIVE_LABEL: Record<Drive, string> = { once: "一次", task: "任务推进", create: "创造模式", plan: "只出方案", research: "深研究" };
 const EFFORT_LABEL: Record<string, string> = { low: "低", medium: "中", high: "高" };
 
 function presetChips(preset: ModePreset) {
@@ -1659,6 +1454,7 @@ export function ModePane({
                 <option value="task">任务推进 · 没做完自己接着做</option>
                 <option value="create">创造模式 · 自己定目标自己迭代</option>
                 <option value="plan">只出方案 · 只读不改</option>
+                <option value="research">深研究 · 检索后写带来源的报告</option>
               </select>
             </label>
             <label className="field">
@@ -1771,7 +1567,7 @@ export function SkillsManager({ config, onChange }: { config: Config; onChange: 
         .map((id) => config.catalog.find((skill) => skill.id === id))
         .filter((skill): skill is Config["catalog"][number] => Boolean(skill)),
     })),
-    { title: "插件与其它", skills: extras },
+    { title: "插件、MCP 与其它", skills: extras },
   ].filter((group) => group.skills.length);
   const keyword = query.trim().toLowerCase();
   const enabled = config.catalog.filter((skill) => config.skills[skill.id] !== false).length;
@@ -1841,7 +1637,7 @@ export function SkillsManager({ config, onChange }: { config: Config; onChange: 
                 <div>
                   <strong>
                     {skill.name}
-                    {skill.plugin && <em className="skill-plugin">插件</em>}
+                    {skill.plugin === "mcp" ? <em className="skill-plugin">MCP</em> : skill.plugin ? <em className="skill-plugin">插件</em> : null}
                     <em>{skill.risk === "write" ? "会改动" : "只读"}</em>
                   </strong>
                   <p>{skill.description}</p>
@@ -1986,6 +1782,144 @@ export function PluginsPane({ onReloadConfig }: { onReloadConfig: () => void }) 
               }}
             >
               {armed === plugin.id ? "确认删除" : "删除"}
+            </button>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+export function McpPane({ onReloadConfig }: { onReloadConfig: () => void }) {
+  const [data, setData] = useState<McpList | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const [armed, setArmed] = useState("");
+  const [name, setName] = useState("");
+  const [command, setCommand] = useState("");
+  const [args, setArgs] = useState("");
+  const [env, setEnv] = useState("");
+
+  async function refresh() {
+    try {
+      setData(await listMcp());
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "读不到 MCP 列表");
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  async function run(key: string, action: () => Promise<McpList>) {
+    setBusy(key);
+    setError("");
+    try {
+      setData(await action());
+      onReloadConfig();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "操作失败");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const servers = data?.servers ?? [];
+  const ready = servers.filter((server) => server.status === "ready").length;
+
+  return (
+    <div className="plugins-pane">
+      <p className="file-hint">只添加你信任的服务器。启用会在本机启动这条命令，环境变量只有它自己能看到，界面上不再回显。</p>
+      <div className="plugins-head">
+        <div>
+          <strong>{ready}</strong> / {servers.length} 个已连上
+          {data?.path && <small>{data.path}</small>}
+        </div>
+        <div className="plugins-head-acts">
+          <button type="button" className="ghost" onClick={() => void refresh()} disabled={busy === "refresh"}>
+            刷新
+          </button>
+        </div>
+      </div>
+      <div className="mcp-form">
+        <input value={name} placeholder="名称，例如 GitHub" onChange={(event) => setName(event.target.value)} />
+        <input value={command} placeholder="命令，例如 npx 或 node" onChange={(event) => setCommand(event.target.value)} />
+        <textarea value={args} placeholder={"参数，每行一个\n-y\n@modelcontextprotocol/server-github"} onChange={(event) => setArgs(event.target.value)} />
+        <textarea value={env} placeholder={"环境变量，每行 KEY=VALUE\nGITHUB_PERSONAL_ACCESS_TOKEN="} onChange={(event) => setEnv(event.target.value)} />
+        <button
+          type="button"
+          className="primary"
+          disabled={busy === "add" || !command.trim()}
+          onClick={() =>
+            void run("add", async () => {
+              const next = await addMcp({ name: name.trim() || command.trim(), command: command.trim(), args, env });
+              setName("");
+              setCommand("");
+              setArgs("");
+              setEnv("");
+              return next;
+            })
+          }
+        >
+          {busy === "add" ? "添加中" : "添加"}
+        </button>
+      </div>
+      {error && <p className="banner">{error}</p>}
+      {!servers.length && <p className="dock-empty">还没有 MCP 服务器。添加后先不启动，确认命令再打开。</p>}
+      {servers.map((server) => (
+        <article className="plugin-card" data-enabled={server.enabled} key={server.id}>
+          <div className="plugin-copy">
+            <strong>
+              {server.name}
+              <em>{server.status === "ready" ? "已连接" : server.status === "error" ? "连不上" : server.status === "connecting" ? "连接中" : "未启用"}</em>
+            </strong>
+            <p>
+              {server.command} {server.args.join(" ")}
+            </p>
+            {server.error && <p className="plugin-error">{server.error}</p>}
+            <small>
+              {server.id}
+              {server.envKeys.length ? ` · 环境变量 ${server.envKeys.join("、")}` : ""}
+              {server.tools.length ? ` · ${server.tools.map((tool) => tool.name).join("、")}` : " · 还没有工具"}
+            </small>
+          </div>
+          <div className="plugin-acts">
+            {server.enabled && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={busy === server.id}
+                onClick={() => void run(server.id, () => reloadMcp(server.id))}
+              >
+                重连
+              </button>
+            )}
+            <button
+              className="switch"
+              type="button"
+              aria-pressed={server.enabled}
+              aria-label={server.name}
+              disabled={busy === server.id}
+              onClick={() => void run(server.id, () => updateMcp(server.id, { enabled: !server.enabled }))}
+            >
+              <i />
+            </button>
+            <button
+              type="button"
+              className="ghost"
+              data-armed={armed === server.id ? "true" : "false"}
+              onClick={() => {
+                if (armed !== server.id) {
+                  setArmed(server.id);
+                  window.setTimeout(() => setArmed((current) => (current === server.id ? "" : current)), 2600);
+                  return;
+                }
+                setArmed("");
+                void run(server.id, () => removeMcp(server.id));
+              }}
+            >
+              {armed === server.id ? "确认删除" : "删除"}
             </button>
           </div>
         </article>

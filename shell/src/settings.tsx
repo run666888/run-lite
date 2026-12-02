@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { listModels, napcatAction, napcatStatus, saveConfig, testModel, testQq } from "./api";
-import { ModePane, PluginsPane, SkillsManager, UsagePane } from "./panels";
+import { McpPane, ModePane, PluginsPane, SkillsManager, UsagePane } from "./panels";
 import { recentWorkspaces, shortPath } from "./workspace";
 import type { Config, Effort, ModePreset, ModelProfile, NapcatStatus, ProviderConfig, SettingsSection, UsageSummary } from "./types";
 
@@ -23,20 +23,77 @@ function updatesBridge() {
   return (globalThis as { updates?: UpdatesBridge }).updates;
 }
 
-function updateLine(update: UpdateState | null, hasBridge: boolean) {
+function previewRevision() {
+  const rev = Number(__PREVIEW_REV__);
+  return Number.isFinite(rev) && rev > 0 ? Math.floor(rev) : 0;
+}
+
+function releaseLine(update: UpdateState | null, hasBridge: boolean) {
   if (!hasBridge) return "网页版没有更新检查；安装版会从 GitHub Release 拉新版本，下载完点一下重启就换新。";
   if (!update) return "正在读取版本…";
-  if (update.state === "dev") return `当前 ${update.version}（开发版不连更新源）。`;
   if (update.state === "checking") return "正在问 GitHub 有没有新版本…";
   if (update.state === "available") return `发现 ${update.available?.version ?? "新版本"}，开始下载…`;
   if (update.state === "downloading") return `正在下载 ${update.percent}%…`;
   if (update.state === "ready") return `新版 ${update.available?.version ?? ""} 已经下载好，重启一下就能装上。`;
   if (update.state === "latest") return `当前 ${update.version}，已经是最新版本。`;
   if (update.state === "error") return `更新没走通：${update.error || "未知错误"}`;
-  return `当前 ${update.version}。`;
+  return update.version ? `当前 ${update.version}。` : "当前是正式版。";
 }
 
 // 版本与更新：主进程负责检查/下载/安装，这里只显示状态和一个按钮。
+export function UpdateBanner() {
+  const [update, setUpdate] = useState<UpdateState | null>(null);
+  const bridge = updatesBridge();
+  useEffect(() => {
+    if (!bridge) return;
+    let alive = true;
+    void bridge.state().then((next) => {
+      if (alive) setUpdate(next);
+    }).catch(() => {});
+    bridge.onState((next) => {
+      if (alive) setUpdate(next);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [bridge]);
+  if (!bridge || !update) return null;
+  const visible = update.state === "available" || update.state === "downloading" || update.state === "ready" || update.state === "error";
+  if (!visible) return null;
+  const label =
+    update.state === "ready"
+      ? `新版 ${update.available?.version ?? ""} 已下载，可以装上`
+      : update.state === "downloading"
+        ? `正在下载新版 ${update.percent}%`
+        : update.state === "error"
+          ? `更新没走通：${update.error || "未知错误"}`
+          : `有新版本 ${update.available?.version ?? ""}`;
+  return (
+    <div className="update-banner" role="status">
+      <p>{label}</p>
+      {update.state === "downloading" && (
+        <div className="update-bar" aria-hidden="true">
+          <i style={{ width: `${Math.max(2, update.percent)}%` }} />
+        </div>
+      )}
+      {update.state === "ready" ? (
+        <button className="primary" type="button" onClick={() => void bridge.install()}>
+          重启并安装
+        </button>
+      ) : (
+        <button
+          className="primary"
+          type="button"
+          disabled={update.state === "downloading"}
+          onClick={() => void bridge.check()}
+        >
+          {update.state === "downloading" ? "下载中" : update.state === "error" ? "重试" : "一键更新"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function UpdatesRow() {
   const [update, setUpdate] = useState<UpdateState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,11 +135,21 @@ function UpdatesRow() {
 
   const ready = update?.state === "ready";
   const working = busy || update?.state === "checking" || update?.state === "downloading";
+  const preview = update?.state === "dev";
+  const revision = previewRevision();
   return (
     <div className="row">
       <div>
-        <strong>版本与更新</strong>
-        <p>{updateLine(update, Boolean(bridge))}</p>
+        <strong>
+          版本与更新
+          {preview && <em className="preview-mark">预览版</em>}
+        </strong>
+        {preview ? (
+          <p>0.0.{revision}</p>
+        ) : (
+          <p>{releaseLine(update, Boolean(bridge))}</p>
+        )}
+        {preview && <p className="update-note">本地第 {revision} 次修改，不连更新源。</p>}
         {update?.state === "downloading" && (
           <div className="update-bar" aria-hidden="true">
             <i style={{ width: `${Math.max(2, update.percent)}%` }} />
@@ -94,12 +161,12 @@ function UpdatesRow() {
       </div>
       <div className="choices">
         {ready ? (
-          <button type="button" onClick={() => void install()}>
+          <button className="primary" type="button" onClick={() => void install()}>
             重启并安装
           </button>
         ) : (
-          <button type="button" disabled={!bridge || working} onClick={() => void check()}>
-            {working ? "检查中…" : "检查更新"}
+          <button className="primary" type="button" disabled={working} onClick={() => void check()}>
+            {working ? "正在更新…" : update?.state === "available" ? "一键更新" : "检查更新"}
           </button>
         )}
       </div>
@@ -122,7 +189,10 @@ const sections: { id: SettingsSection; title: string; hint: string; group: strin
   { id: "tuning", title: "按模型调优", hint: "每个模型一套参数", group: "常用", glyph: "◧" },
   { id: "presets", title: "模式预设", hint: "询问/批准/自动 + 参数", group: "常用", glyph: "◈" },
   { id: "skills", title: "技能", hint: "模型能用的工具", group: "能力", glyph: "✦" },
+  { id: "verify", title: "验收", hint: "写入之后的类型检查", group: "能力", glyph: "✓" },
+  { id: "edits", title: "编辑回退", hint: "改完留不留备份", group: "数据", glyph: "↺" },
   { id: "plugins", title: "插件", hint: "本地插件与工具", group: "能力", glyph: "⧉" },
+  { id: "mcp", title: "MCP", hint: "接现成的 MCP 服务器", group: "能力", glyph: "⌁" },
   { id: "qq", title: "QQ 通知", hint: "NapCat 推送与拍板", group: "能力", glyph: "＠" },
   { id: "usage", title: "用量", hint: "Token 统计与热力图", group: "数据", glyph: "▦" },
   { id: "workspace", title: "工作区", hint: "能看和改的文件夹", group: "数据", glyph: "▤" },
@@ -208,6 +278,9 @@ export function Settings({
   const [thinking, setThinking] = useState(config.thinking);
   const [engine, setEngine] = useState<"bili" | "local">(config.engine ?? "local");
   const [fileOpen, setFileOpen] = useState<"builtin" | "system" | "ask">(config.fileOpen ?? "builtin");
+  const [verifyMode, setVerifyMode] = useState<"off" | "auto" | "command">(config.verify?.mode ?? "auto");
+  const [verifyCommand, setVerifyCommand] = useState(config.verify?.command ?? "");
+  const [verifyNote, setVerifyNote] = useState("");
   const [contextLimit, setContextLimit] = useState(config.contextCustom ? String(config.contextLimit) : "");
   const [temperature, setTemperature] = useState(config.temperature == null ? "" : String(config.temperature));
   const [maxTokens, setMaxTokens] = useState(config.maxTokens == null ? "" : String(config.maxTokens));
@@ -228,6 +301,9 @@ export function Settings({
   const [pulling, setPulling] = useState(false);
   const [query, setQuery] = useState("");
   const body = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const glidePlaced = useRef(false);
+  const [glide, setGlide] = useState({ top: 0, height: 0, on: false, move: false });
   const recent = recentWorkspaces();
   const activeProvider = config.activeProvider;
   const activeProviderInfo = activeProvider ? config.providers?.[activeProvider] : undefined;
@@ -248,6 +324,18 @@ export function Settings({
     loadProfile(profileModel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profileModel, config.modelProfiles]);
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const current = nav?.querySelector<HTMLElement>(".subnav-page[aria-current='true']");
+    if (!nav || !current) {
+      setGlide((prev) => ({ ...prev, on: false }));
+      return;
+    }
+    const move = glidePlaced.current;
+    glidePlaced.current = true;
+    setGlide({ top: current.offsetTop, height: current.offsetHeight, on: true, move });
+  }, [section, query]);
 
   function loadProfile(modelId: string) {
     const saved = config.modelProfiles?.[modelId];
@@ -328,6 +416,35 @@ export function Settings({
       setNote("已写到本机。");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "保存失败");
+    }
+  }
+
+  async function saveVerify(mode: "off" | "auto" | "command", command = verifyCommand) {
+    setVerifyNote("");
+    const trimmed = command.trim();
+    if (mode === "command" && !trimmed) {
+      setVerifyMode("command");
+      setVerifyNote("");
+      return;
+    }
+    try {
+      const next = await saveConfig({ verify: { mode, command: trimmed } });
+      onChange(next);
+      setVerifyMode(next.verify?.mode ?? mode);
+      setVerifyCommand(next.verify?.command ?? trimmed);
+    } catch (caught) {
+      setVerifyNote(caught instanceof Error ? caught.message : "没有记住");
+    }
+  }
+
+  async function toggleReview() {
+    setError("");
+    setNote("");
+    try {
+      const next = await saveConfig({ edits: { review: !(config.edits?.review === true) } });
+      onChange(next);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "没有记住");
     }
   }
 
@@ -477,7 +594,14 @@ export function Settings({
       </header>
 
       <div className="settings-split">
-        <nav className="subnav" aria-label="设置分区">
+        <nav className="subnav" aria-label="设置分区" ref={navRef}>
+          <span
+            className="subnav-glider"
+            data-on={glide.on ? "true" : "false"}
+            data-move={glide.move ? "true" : "false"}
+            style={{ top: glide.top, height: glide.height }}
+            aria-hidden="true"
+          />
           <input
             className="settings-search"
             value={query}
@@ -547,7 +671,7 @@ export function Settings({
                 <div className="row">
                   <div>
                     <strong>界面字号</strong>
-                    <p>整体放大或缩小界面，改完立即生效，只记在这台电脑上。窗口最大化和缩放会跟着重新排。</p>
+                    <p>标准就是原来的大小。四档把图标、顶栏和文字一起放大或缩小，只记在这台电脑上。</p>
                   </div>
                   <div className="choices" role="group" aria-label="界面字号">
                     {[
@@ -994,11 +1118,96 @@ export function Settings({
             </section>
           )}
 
+          {section === "verify" && (
+            <section className="panel-section">
+              <h2>验收</h2>
+              <p>写入和替换落盘之后，跑类型检查或 lint。没过的位置会回到这一轮，模型接着改。</p>
+              <div className="panel">
+                <div className="row">
+                  <div>
+                    <strong>写入之后</strong>
+                    <p>自动会找 typecheck、lint、check。没有这些脚本就跳过，不会拿整套测试来验。</p>
+                  </div>
+                  <div className="choices" role="group" aria-label="验收时机">
+                    <button type="button" aria-pressed={verifyMode === "off"} onClick={() => void saveVerify("off")}>
+                      关闭
+                    </button>
+                    <button type="button" aria-pressed={verifyMode === "auto"} onClick={() => void saveVerify("auto")}>
+                      自动
+                    </button>
+                    <button type="button" aria-pressed={verifyMode === "command"} onClick={() => void saveVerify("command")}>
+                      指定
+                    </button>
+                  </div>
+                </div>
+                {verifyMode === "command" && (
+                  <label className="field">
+                    命令
+                    <input
+                      value={verifyCommand}
+                      placeholder="npm run typecheck"
+                      spellCheck={false}
+                      onChange={(event) => setVerifyCommand(event.target.value)}
+                      onBlur={() => {
+                        if (!verifyCommand.trim()) setVerifyNote("写上命令后再记住。");
+                        else void saveVerify("command", verifyCommand);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void saveVerify("command", verifyCommand);
+                        }
+                      }}
+                    />
+                    <small>例如 npm run typecheck。也可以是 tsc、eslint、biome。</small>
+                  </label>
+                )}
+                {verifyNote && <p className="verify-note">{verifyNote}</p>}
+              </div>
+            </section>
+          )}
+
+          {section === "edits" && (
+            <section className="panel-section">
+              <h2>编辑回退</h2>
+              <p>每一轮里第一次要改某个文件之前，先把原文留一份。这一轮结束后可以整轮保留，也可以退回动手之前。关掉就是默认保留：写完直接算数，不留备份，也不占磁盘。</p>
+              <div className="panel">
+                <div className="row">
+                  <div>
+                    <strong>改完先问一句</strong>
+                    <p>
+                      {config.edits?.review
+                        ? "这一轮结束会停下来问「保留 / 回溯」，还能按文件单独回溯。"
+                        : "默认保留：写入直接生效，过后不再提供回溯。"}
+                    </p>
+                  </div>
+                  <button
+                    className="switch"
+                    type="button"
+                    aria-pressed={config.edits?.review === true}
+                    aria-label="改完先问一句"
+                    onClick={() => void toggleReview()}
+                  >
+                    <i />
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
           {section === "plugins" && (
             <section className="panel-section">
               <h2>插件</h2>
               <p>插件从本地目录装入 RUN-LITE，带进来的工具会并入技能列表。启用/停用即时生效。</p>
               <PluginsPane onReloadConfig={onPluginsChanged} />
+            </section>
+          )}
+
+          {section === "mcp" && (
+            <section className="panel-section">
+              <h2>MCP</h2>
+              <p>接 GitHub、数据库、设计稿这类现成的 MCP 服务器。启用后会在本机启动你填的命令，它的工具并进技能列表。</p>
+              <McpPane onReloadConfig={onPluginsChanged} />
             </section>
           )}
 

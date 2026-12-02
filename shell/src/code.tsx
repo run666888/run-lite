@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { usePresence } from "./presence";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { renderAsync } from "docx-preview";
 import { findFiles, type FoundFile } from "./api";
+import { bindEditor } from "./editor-bridge";
 import type * as Monaco from "monaco-editor";
 
 export type FileKind = "text" | "image" | "video" | "audio" | "pdf" | "office" | "web" | "binary";
@@ -13,6 +15,8 @@ export type OpenFile = {
   kind: FileKind;
   text?: string;
   saved?: string;
+  /** 最近一次读到/写回时磁盘的修改时间，保存时用来发现别处的改动 */
+  mtime?: number;
   url?: string;
   /** 打不开时留给用户看的一句原因，别拿「不是纯文本」糊弄人 */
   note?: string;
@@ -71,6 +75,7 @@ export function Viewer({
   tree,
   focus,
   onToggleFocus,
+  onAskSelection,
 }: {
   files: OpenFile[];
   active: string | null;
@@ -83,8 +88,10 @@ export function Viewer({
   tree?: boolean;
   focus?: boolean;
   onToggleFocus?: () => void;
+  onAskSelection?: () => void;
 }) {
   const [quick, setQuick] = useState(false);
+  const quickPresence = usePresence(quick);
   const [quickQuery, setQuickQuery] = useState("");
   const [quickHits, setQuickHits] = useState<FoundFile[]>([]);
   const [picked, setPicked] = useState(0);
@@ -92,6 +99,20 @@ export function Viewer({
 
   useEffect(() => {
     setPreview(true);
+  }, [active]);
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const stageShown = useRef(false);
+  useEffect(() => {
+    const node = stageRef.current;
+    if (!node) return;
+    if (!stageShown.current) {
+      stageShown.current = true;
+      return;
+    }
+    node.classList.remove("is-entering");
+    void node.offsetWidth;
+    node.classList.add("is-entering");
   }, [active]);
 
   useEffect(() => {
@@ -141,8 +162,8 @@ export function Viewer({
     onOpen?.(path);
   }
 
-  const quickOpen = quick ? (
-    <div className="quick-mask" onClick={() => setQuick(false)}>
+  const quickOpen = quickPresence.mounted ? (
+    <div className={`quick-mask${quickPresence.closing ? " is-closing" : ""}`} onClick={() => setQuick(false)}>
       <div className="quick-open" role="dialog" aria-label="快速打开文件" onClick={(event) => event.stopPropagation()}>
         <input
           autoFocus
@@ -223,13 +244,15 @@ export function Viewer({
           </span>
         ))}
       </div>
-      <PreviewBody
-        file={current}
-        preview={preview}
-        onChange={(text) => onChange(current.path, text)}
-        onSave={() => onSave(current.path)}
-        onOpenExternal={onOpenExternal}
-      />
+      <div className="code-stage" ref={stageRef}>
+        <PreviewBody
+          file={current}
+          preview={preview}
+          onChange={(text) => onChange(current.path, text)}
+          onSave={() => onSave(current.path)}
+          onOpenExternal={onOpenExternal}
+        />
+      </div>
       <div className="code-foot">
         <span className="code-path">{current.kind === "web" ? current.url : current.path}</span>
         <span className="code-kind">{KIND_LABEL[current.kind]}</span>
@@ -246,6 +269,11 @@ export function Viewer({
             <button className="text-button" type="button" onClick={() => onSave(current.path)}>
               保存
             </button>
+            {onAskSelection && (
+              <button className="text-button" type="button" onClick={onAskSelection} title="把选中的这段交给模型改">
+                改选中
+              </button>
+            )}
           </>
         ) : (
           <button className="text-button" type="button" onClick={() => onOpenExternal(current)}>
@@ -411,6 +439,36 @@ function CodeEditor({
   const saveRef = useRef(onSave);
   changeRef.current = onChange;
   saveRef.current = onSave;
+  const pathRef = useRef(path);
+  pathRef.current = path;
+
+  useEffect(() => {
+    bindEditor({
+      path: () => pathRef.current,
+      selection: () => {
+        const instance = editor.current;
+        const model = instance?.getModel();
+        const sel = instance?.getSelection();
+        if (!instance || !model || !sel || sel.isEmpty()) return null;
+        return {
+          text: model.getValueInRange(sel),
+          startLine: sel.startLineNumber,
+          endLine: sel.endLineNumber,
+        };
+      },
+      markers: () => {
+        const model = editor.current?.getModel();
+        const monaco = loader.current?.monaco;
+        if (!model || !monaco) return [];
+        return monaco.editor.getModelMarkers({ resource: model.uri }).map((marker) => ({
+          line: marker.startLineNumber,
+          message: marker.message,
+          severity: marker.severity >= 8 ? ("error" as const) : ("warning" as const),
+        }));
+      },
+    });
+    return () => bindEditor(null);
+  }, []);
 
   useEffect(() => {
     let dead = false;
@@ -437,6 +495,11 @@ function CodeEditor({
         hideCursorInOverviewRuler: true,
         overviewRulerBorder: false,
         wordWrap: "off",
+        quickSuggestions: { other: true, comments: false, strings: true },
+        suggestOnTriggerCharacters: true,
+        wordBasedSuggestions: "currentDocument",
+        inlineSuggest: { enabled: true },
+        tabCompletion: "on",
       });
       instance.addCommand(module.monaco.KeyMod.CtrlCmd | module.monaco.KeyCode.KeyS, () => saveRef.current());
       instance.onDidChangeModelContent(() => {

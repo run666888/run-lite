@@ -10,9 +10,10 @@ function slashify(value: string) {
 
 const FOLD_KEY = "run-lite-tree-fold";
 
-function readFold(): string[] {
+function readFold(key: string, legacy: string): string[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]") as unknown;
+    const own = localStorage.getItem(key);
+    const raw = JSON.parse(own ?? localStorage.getItem(legacy) ?? "[]") as unknown;
     return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
   } catch {
     return [];
@@ -28,6 +29,7 @@ export function WorkspaceTree({
   onRemove,
   onRefresh,
   dotColorOf,
+  storageKey = FOLD_KEY,
 }: {
   roots: TreeRoot[];
   refreshKey: number;
@@ -37,15 +39,17 @@ export function WorkspaceTree({
   onRemove: (path: string) => void;
   onRefresh: () => void;
   dotColorOf?: (path: string) => string | undefined;
+  /** 编辑器和对话各记一份折叠，互不覆盖。 */
+  storageKey?: string;
 }) {
   // 每个根文件夹都能整体折叠（记在本地，重开还在）；顶部的按钮一次性收起/展开。
-  const [folded, setFolded] = useState<string[]>(readFold);
+  const [folded, setFolded] = useState<string[]>(() => readFold(storageKey, FOLD_KEY));
   // 换这个数就把所有更深一层的目录也关掉（子目录的展开状态在 TreeDir 自己身上）。
   const [nestedKey, setNestedKey] = useState(0);
 
   useEffect(() => {
-    localStorage.setItem(FOLD_KEY, JSON.stringify(folded));
-  }, [folded]);
+    localStorage.setItem(storageKey, JSON.stringify(folded));
+  }, [folded, storageKey]);
 
   // 根被拿掉之后，折叠记录里的旧路径就没用了。
   useEffect(() => {

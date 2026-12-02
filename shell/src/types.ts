@@ -8,7 +8,10 @@ export type SettingsSection =
   | "tuning"
   | "presets"
   | "skills"
+  | "verify"
+  | "edits"
   | "plugins"
+  | "mcp"
   | "qq"
   | "usage"
   | "workspace"
@@ -24,6 +27,25 @@ export type SessionWarning = {
   recoverable?: boolean;
 };
 
+export type VerifyItem = {
+  file: string;
+  line: number;
+  column?: number;
+  message: string;
+};
+
+export type VerifyCard = {
+  state: "running" | "pass" | "fail" | "error";
+  label?: string;
+  summary: string;
+  items?: VerifyItem[];
+};
+
+export type TurnReview = {
+  turnId: string;
+  files: { path: string; kind: "created" | "changed"; beforeBytes: number; afterBytes: number; restorable: boolean }[];
+};
+
 export type ToolCard = {
   id: string;
   name: string;
@@ -32,6 +54,7 @@ export type ToolCard = {
   risk?: "read" | "write";
   detail?: string;
   file?: string;
+  verify?: VerifyCard;
 };
 
 export type Attachment = {
@@ -53,6 +76,17 @@ export type ChatMessage = {
   seq?: number;
   shadowed?: boolean;
   blockId?: string;
+  /** 回合进行中用户插的话：不进历史摘要，但界面要标出来。 */
+  steer?: boolean;
+};
+
+/** 排队的消息：这一轮跑完后按顺序接着发。 */
+export type QueuedMessage = {
+  id: string;
+  text: string;
+  at: number;
+  mode?: Mode;
+  drive?: Drive;
 };
 
 export type PlanStep = {
@@ -98,6 +132,11 @@ export type ContextView = {
   summaryTokens: number;
   pressure: number;
   nudge: string;
+  // 引擎托管时：visibleTokens 是 bili 压缩后的真实长度，rawTokens 是压缩前本地估算。
+  source?: "engine" | "estimate";
+  rawTokens?: number;
+  engineBlocks?: number;
+  engineStale?: boolean;
   blocks: ContextBlock[];
   restored: RestoredBlock[];
   items: ContextItem[];
@@ -136,6 +175,7 @@ export type SubagentRun = {
   tokens: number;
   summary: string;
   detail: string;
+  diagnostic?: string;
 };
 
 export type Todo = {
@@ -170,6 +210,8 @@ export type Session = {
   channel?: "local" | "qq";
   qqUser?: string | null;
   workspace: string;
+  /** 磁盘上的当前文件夹名。目录改名后由服务端跟上，不再冻在创建时。 */
+  workspaceLabel?: string;
   /** 记录的文件夹已经不在了（被删/被移走）——界面要提示，免得工具报错让人摸不着头脑。 */
   workspaceMissing?: boolean;
   updatedAt: number;
@@ -181,7 +223,11 @@ export type Session = {
   goal?: Goal | null;
   subagents?: SubagentRun[];
   todos?: Todo[];
+  question?: PendingQuestion | null;
   lastUsage?: TurnUsage | null;
+  review?: TurnReview | null;
+  /** 这一轮结束后接着发的消息，按先后顺序。 */
+  queue?: QueuedMessage[];
 };
 
 export type UsageDay = {
@@ -233,7 +279,7 @@ export type SkillInfo = {
 export type Effort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 /** 工作模式：一轮说完之后要不要自己接着往下做。和权限模式是两条轴。 */
-export type Drive = "once" | "task" | "create" | "plan";
+export type Drive = "once" | "task" | "create" | "plan" | "research";
 
 export type ModePreset = {
   id: string;
@@ -273,6 +319,25 @@ export type PluginSummary = {
 export type PluginList = {
   root: string;
   plugins: PluginSummary[];
+};
+
+export type McpTool = { id: string; name: string; risk: "read" | "write" };
+
+export type McpServer = {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  enabled: boolean;
+  status: "off" | "connecting" | "ready" | "error";
+  error: string;
+  envKeys: string[];
+  tools: McpTool[];
+};
+
+export type McpList = {
+  path: string;
+  servers: McpServer[];
 };
 
 export type TurnUsage = {
@@ -346,7 +411,7 @@ export type EngineInfo = {
   log?: string[];
 };
 
-export type EngineStatus = EngineInfo & { stats?: EngineStats | null };
+export type EngineStatus = EngineInfo & { stats?: EngineStats | null; bili?: EngineStats | null };
 
 export type Config = {
   workspace: string;
@@ -376,6 +441,7 @@ export type Config = {
   skills: Record<string, boolean>;
   engine?: "bili" | "local";
   fileOpen?: "builtin" | "system" | "ask";
+  theme?: "light" | "runlite";
   engineAvailable?: boolean;
   engineRunning?: boolean;
   engineInfo?: EngineInfo;
@@ -383,6 +449,9 @@ export type Config = {
   modePresets: ModePreset[];
   defaultPreset: string;
   drive: Drive;
+  verify?: { mode: "off" | "auto" | "command"; command: string };
+  /** 每轮改完先问「保留还是回溯」；关掉就是默认保留，不留快照。 */
+  edits?: { review: boolean };
   qq?: QqConfig;
   napcat?: NapcatConfig;
   catalog: SkillInfo[];
