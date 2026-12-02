@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { assertCommandInside } from "./tools.mjs";
+import { assertCommandInside, describeCommandStop, formatCommandOutput } from "./tools.mjs";
 
 const root = path.resolve(".");
 
@@ -45,3 +45,34 @@ blocked("Get-ChildItem %USERPROFILE%", "cmd 风格环境变量");
 blocked("Push-Location C:\\Windows", "Push-Location");
 blocked("New-PSDrive -Name x -PSProvider FileSystem -Root C:\\", "New-PSDrive");
 blocked("type file:///C:/Windows/win.ini", "file:// 路径");
+
+test("超时只说超时，不说内存不足", () => {
+  const stop = describeCommandStop({ spawnError: null, timedOut: true, aborted: true, code: null, timeoutMs: 120_000 });
+  assert.equal(stop.kind, "timeout");
+  assert.match(stop.message, /这是超时，不是内存不足/);
+});
+
+test("进程没起来时保留原始错误码", () => {
+  const stop = describeCommandStop({
+    spawnError: Object.assign(new Error("spawn powershell.exe ENOENT"), { code: "ENOENT" }),
+    timedOut: false,
+    aborted: true,
+    code: null,
+    timeoutMs: 120_000,
+  });
+  assert.equal(stop.kind, "spawn");
+  assert.match(stop.message, /ENOENT/);
+  assert.doesNotMatch(stop.message, /已停止/);
+});
+
+test("用户取消优先于空退出码", () => {
+  const stop = describeCommandStop({ spawnError: null, timedOut: false, aborted: true, code: null, timeoutMs: 120_000 });
+  assert.equal(stop.kind, "abort");
+});
+
+test("超限输出保留末尾并指向 spill", () => {
+  const text = formatCommandOutput("末尾的报错", { truncated: true, spillPath: "D:\\spill\\a.log", limitBytes: 4 * 1024 * 1024 });
+  assert.match(text, /只保留末尾/);
+  assert.match(text, /D:\\spill\\a.log/);
+  assert.match(text, /末尾的报错$/);
+});

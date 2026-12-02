@@ -170,7 +170,10 @@ export function projectMessages(session, system, options = {}) {
       continue;
     }
     if (message.shadowed || !message.content) continue;
-    const item = { role: message.role, content: message.content };
+    const content = message.role === "assistant" ? stripDriveMarks(message.content, true) : message.content;
+    const spoken = message.role === "user" && message.modelNote ? `${content}\n\n${message.modelNote}` : content;
+    if (!spoken) continue;
+    const item = { role: message.role, content: spoken };
     if (Array.isArray(message.attachments) && message.attachments.length) item.attachments = message.attachments;
     if (options.keepReasoning && message.role === "assistant" && message.thinking) {
       item.reasoning_content = message.thinking;
@@ -404,7 +407,8 @@ export function autoCompact(session, options = {}) {
   const limit = Number(options.limit) || CONTEXT_LIMIT;
   const overhead = Number(options.overhead) || 0;
   const view = buildView(session, limit, overhead);
-  if (view.pressure < AUTO_COMPACT_AT) return null;
+  // force 给终端里的「压缩」用：不等到快满窗口，也把较早的一段收起来。
+  if (!options.force && view.pressure < AUTO_COMPACT_AT) return null;
   const latest = latestUser(session);
   const keepRecent = Math.max(2, Number(options.keepRecent) || 4);
   const candidates = [...session.messages]
@@ -638,6 +642,17 @@ export function exportHandoff(session, options = {}) {
   };
 }
 
+// 自动推进只是段与段之间的进度，不该留在可复制的正文里。
+const DRIVE_LINE = /(?:^|\n)[ \t]*▶[ \t]*自动推进[ \t]+\d+[ \t]*\/[ \t]*\d+[ \t]*(?=\n|$)/g;
+
+export function stripDriveMarks(text, trimEdges = false) {
+  if (typeof text !== "string" || !text.includes("自动推进")) return text;
+  DRIVE_LINE.lastIndex = 0;
+  const next = text.replace(DRIVE_LINE, "").replace(/\n{3,}/g, "\n\n");
+  if (next === text) return text;
+  return trimEdges ? next.trim() : next;
+}
+
 export function handoffName(title, when = new Date()) {
   const slug = String(title || "会话")
     .replace(/[\\/:*?"<>|\s]+/g, "-")
@@ -656,7 +671,7 @@ function roleName(role) {
 }
 
 function bodyText(text, cap) {
-  const source = String(text ?? "").trim();
+  const source = stripDriveMarks(String(text ?? ""), true);
   if (!source) return "";
   if (source.length <= cap) return source;
   return `${source.slice(0, cap)}\n\n（后面还有 ${source.length - cap} 字，已略。）`;

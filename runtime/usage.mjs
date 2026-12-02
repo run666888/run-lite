@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { writeDurable } from "./durable-write.mjs";
 
 const DAY = 86_400_000;
 const KEEP_DAYS = 371;
@@ -109,10 +110,7 @@ export class UsageStore {
 
   save() {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const temporary = `${this.file}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify(this.data, null, 2));
-      fs.renameSync(temporary, this.file);
+      writeDurable(this.file, JSON.stringify(this.data, null, 2));
     } catch {
       // 账本写不进去时，界面上的数字照常由会话估算。
     }

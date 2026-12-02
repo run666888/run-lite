@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { AUTO_COMPACT_AT, autoCompact, buildView, projectMessages } from "./context.mjs";
+import { AUTO_COMPACT_AT, autoCompact, buildView, projectMessages, stripDriveMarks } from "./context.mjs";
 
 function makeSession(count = 12, chars = 400) {
   const session = { id: "s1", workspace: "", blocks: [], messages: [], nextSeq: 0 };
@@ -50,6 +50,36 @@ test("autoCompact 压力不高时不动", () => {
   const session = makeSession(4, 100);
   assert.equal(autoCompact(session, { limit: 64_000, overhead: 0 }), null);
   assert.equal(session.blocks.length, 0);
+});
+
+test("force 时不等压力到阈值也收起较早的一段", () => {
+  const session = makeSession(8, 80);
+  assert.equal(autoCompact(session, { limit: 64_000, overhead: 0 }), null);
+  const forced = autoCompact(session, { limit: 64_000, overhead: 0, force: true, keepRecent: 2 });
+  assert.ok(forced);
+  assert.equal(forced.id, "b1");
+  assert.ok(session.messages.some((message) => message.shadowed));
+  assert.ok(session.messages.some((message) => !message.shadowed));
+});
+
+test("自动推进标记不留在正文里", () => {
+  const raw = "第一段\n\n▶ 自动推进 1/7\n\n\n\n▶ 自动推进 2/7\n\n第二段";
+  assert.equal(stripDriveMarks(raw, true), "第一段\n\n第二段");
+  assert.equal(stripDriveMarks("▶ 自动推进 1/7", true), "");
+  assert.equal(stripDriveMarks("请说明自动推进是什么", true), "请说明自动推进是什么");
+  const session = makeSession(0);
+  session.messages.push({
+    seq: 1,
+    role: "assistant",
+    content: "结果\n\n▶ 自动推进 1/7\n\n",
+    thinking: "",
+    tools: [],
+    shadowed: false,
+  });
+  session.nextSeq = 1;
+  const packed = projectMessages(session, "sys");
+  const assistant = packed.messages.find((message) => message.role === "assistant");
+  assert.equal(assistant?.content, "结果");
 });
 
 test("压缩后的投影用摘要覆盖原文，最新问题仍在", () => {

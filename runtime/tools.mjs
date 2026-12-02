@@ -3,12 +3,40 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { checkCommand, normalizeSandbox, sandboxEnv } from "./sandbox.mjs";
+import { appendMemory } from "./memory.mjs";
+import { formatSymbols, searchSymbols } from "./symbols.mjs";
+import { writeDurable } from "./durable-write.mjs";
 
 const skipDirs = new Set(["node_modules", ".git", "dist", ".vite"]);
+// 写盘的临时文件（<name>.<pid>.<uuid>.tmp）对用户和模型都不可见；崩溃留下的残片也不该被读进来。
+const isTempName = (name) => name.endsWith(".tmp") || name.includes(".arca-tmp");
 // 命令输出和搜索结果都直接进上下文：不设上限的话，一条 `while ($true) { echo 1 }`
 // 能在 120 秒里攒出几百 MB，先撑爆内存再撑爆窗口。
 const OUTPUT_LIMIT = 4 * 1024 * 1024;
 const HITS_LIMIT = 200;
+const OUTPUT_TAIL = 64 * 1024;
+
+// 超时只说超时。进程还没起来就失败时保留原始错误码，不要记成「被取消」。
+export function describeCommandStop({ spawnError, timedOut, aborted, code, timeoutMs }) {
+  if (spawnError && !timedOut) {
+    const codeName = spawnError.code ? `${spawnError.code}：` : "";
+    return { kind: "spawn", message: `命令没有启动（${codeName}${spawnError.message}）` };
+  }
+  if (aborted && !timedOut) return { kind: "abort", message: "已停止" };
+  if (timedOut || code === null) {
+    const seconds = Math.round(Number(timeoutMs) / 1000) || 0;
+    return { kind: "timeout", message: `命令超过 ${seconds} 秒，已停止。这是超时，不是内存不足。` };
+  }
+  return null;
+}
+
+// 超限时留给模型的是末尾（报错和汇总通常在尾部），完整内容另落一个 spill 文件。
+export function formatCommandOutput(text, { truncated, spillPath, limitBytes } = {}) {
+  if (!truncated) return text;
+  const mb = Math.max(1, Math.round(Number(limitBytes || 0) / 1024 / 1024));
+  const where = spillPath ? `完整内容：${spillPath}` : "完整内容没能落盘";
+  return `…（输出超过 ${mb} MB，这里只保留末尾。${where}）\n${text}`;
+}
 
 // 新增能力时在这个数组里加一项。对话循环只认 id、risk、parameters、preview 和 run。
 export const tools = [
@@ -35,7 +63,7 @@ export const tools = [
       }
       const names = fs
         .readdirSync(located.full, { withFileTypes: true })
-        .filter((entry) => !entry.isSymbolicLink() && !skipDirs.has(entry.name))
+        .filter((entry) => !entry.isSymbolicLink() && !skipDirs.has(entry.name) && !isTempName(entry.name))
         .map((entry) => (entry.isDirectory() ? `${entry.name}/` : entry.name))
         .sort((a, b) => a.localeCompare(b, "zh"));
       const place = located.rel || located.root;
@@ -90,9 +118,37 @@ export const tools = [
     },
   },
   {
+    id: "search_symbol",
+    name: "搜索符号",
+    description: "按符号名找定义和引用。问某个类型、函数、类在哪定义、谁在调用时用它，不要只靠全文搜索猜关键词。",
+    risk: "read",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "符号名，至少 2 个字符。大小写不确定时用小写。" },
+      },
+      required: ["query"],
+    },
+    planLabel: "搜索符号",
+    preview(args) {
+      const query = String(args.query ?? "").trim();
+      if (query.length < 2) throw new Error("符号名至少 2 个字符。");
+      return query.slice(0, 80);
+    },
+    run(args, config) {
+      const found = searchSymbols(config.workspace, args.query);
+      const text = formatSymbols(found);
+      return {
+        summary: `定义 ${found.defs.length} · 引用 ${found.refs.length} · ${found.query}`,
+        context: `工具「搜索符号」的结果：\n${text}`,
+        speech: text,
+      };
+    },
+  },
+  {
     id: "search_text",
     name: "搜索文本",
-    description: "在工作区的文本文件里查找一段文字，跳过依赖目录。",
+    description: "在工作区的文本文件里查找一段文字，跳过依赖目录。找定义和调用关系时用搜索符号。",
     risk: "read",
     parameters: {
       type: "object",
@@ -173,9 +229,8 @@ export const tools = [
       }
       const existed = fs.existsSync(located.full);
       fs.mkdirSync(path.dirname(located.full), { recursive: true });
-      const temporary = `${located.full}.arca-tmp`;
-      fs.writeFileSync(temporary, args.content, "utf8");
-      fs.renameSync(temporary, located.full);
+      // 唯一临时名 + fsync 后改名：两个会话同时写同一路径也不会互相覆盖中间文件。
+      writeDurable(located.full, args.content);
       const bytes = Buffer.byteLength(args.content);
       return {
         summary: `${existed ? "已覆盖" : "已新建"} · ${located.rel}`,
@@ -221,13 +276,40 @@ export const tools = [
       if (times === 0) throw new Error("文件里没有这段原文。");
       if (times > 1) throw new Error(`这段原文出现了 ${times} 次，请写得更具体。`);
       const updated = text.replace(old, next);
-      const temporary = `${located.full}.arca-tmp`;
-      fs.writeFileSync(temporary, updated, "utf8");
-      fs.renameSync(temporary, located.full);
+      writeDurable(located.full, updated);
       return {
         summary: `已替换 · ${located.rel}`,
         context: `工具「替换文本」的结果：${located.rel} 里的一段原文已换成新文字。`,
         speech: `已替换 ${located.rel} 里的一段原文。`,
+      };
+    },
+  },
+  {
+    id: "remember",
+    name: "记下",
+    description: "把一条约定写进工作区 .arca/MEMORY.md。用户定过的做法、偏好、不要做的事用它留下，下次会话还会在。不要把临时任务写进去。",
+    risk: "write",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "一句话约定。" },
+      },
+      required: ["text"],
+    },
+    planLabel: "记下",
+    preview(args) {
+      const text = String(args.text ?? "").trim();
+      if (!text) throw new Error("没有要记下的内容。");
+      return text.slice(0, 80);
+    },
+    run(args, config) {
+      const text = String(args.text ?? "").trim();
+      if (!text) throw new Error("没有要记下的内容。");
+      appendMemory(config.workspace, text);
+      return {
+        summary: "已记下",
+        context: `工具「记下」的结果：已写入 .arca/MEMORY.md。下次会话还会读到。内容：${text}`,
+        speech: `已记下：${text}`,
       };
     },
   },
@@ -288,6 +370,14 @@ export function localIntent(text) {
   if (quoted && /(运行|执行)/.test(text)) {
     return { id: "run_command", args: { command: quoted } };
   }
+  if (/(在哪定义|谁在调用|谁调用|搜索符号)/.test(text)) {
+    const query = (quoted || text.replace(/在哪定义|谁在调用|谁调用|搜索符号|一下/g, " ")).trim().split(/\s+/).filter(Boolean).pop() ?? "";
+    if (query.length >= 2) return { id: "search_symbol", args: { query: query.slice(0, 80) } };
+  }
+  if (/(记住|记下)/.test(text) && !/(文件|目录|这段|原文)/.test(text)) {
+    const body = text.replace(/请|帮我|记住|记下|一下/g, " ").replace(/\s+/g, " ").trim();
+    if (body.length >= 2) return { id: "remember", args: { text: body.slice(0, 2000) } };
+  }
   if (/(搜索|查找)/.test(text)) {
     const query = (quoted || text.replace(/搜索|查找|一下/g, " ")).trim().replace(/\s+/g, " ");
     if (query.length >= 2) return { id: "search_text", args: { query: query.slice(0, 80) } };
@@ -312,7 +402,7 @@ export function listTree(config, rel) {
   }
   const entries = fs
     .readdirSync(located.full, { withFileTypes: true })
-    .filter((entry) => !entry.isSymbolicLink() && !skipDirs.has(entry.name))
+    .filter((entry) => !entry.isSymbolicLink() && !skipDirs.has(entry.name) && !isTempName(entry.name))
     .map((entry) => {
       let size = 0;
       if (entry.isFile()) {
@@ -376,7 +466,7 @@ function walkFiles(dir, files, depth) {
   }
   for (const entry of entries) {
     if (files.length >= 1500) return;
-    if (entry.isSymbolicLink() || skipDirs.has(entry.name)) continue;
+    if (entry.isSymbolicLink() || skipDirs.has(entry.name) || isTempName(entry.name)) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walkFiles(full, files, depth + 1);
     else if (entry.isFile()) files.push(full);
@@ -459,6 +549,10 @@ export function assertCommandInside(command, root) {
     }
   }
 }
+export function runSandboxed(command, cwd, sandbox) {
+  return runPowerShell(command, cwd, undefined, normalizeSandbox(sandbox));
+}
+
 function runPowerShell(command, cwd, signal, sandbox = normalizeSandbox(null)) {
   const timeoutMs = sandbox.timeoutMs;
   const outputBytes = sandbox.outputBytes;
@@ -509,48 +603,95 @@ ${command}
     });
     const chunks = [];
     let bytes = 0;
-    let dropped = false;
+    let spill = null;
+    let spillPath = "";
+    let tail = Buffer.alloc(0);
     const take = (chunk) => {
-      if (bytes >= outputBytes) {
-        dropped = true;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buf.length;
+      if (!spill && bytes <= outputBytes) {
+        chunks.push(buf);
         return;
       }
-      bytes += chunk.length;
-      chunks.push(chunk);
+      if (!spill) {
+        spillPath = path.join(os.tmpdir(), "runlite-spill", `spill-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.log`);
+        fs.mkdirSync(path.dirname(spillPath), { recursive: true });
+        spill = fs.createWriteStream(spillPath);
+        for (const part of chunks) spill.write(part);
+        tail = Buffer.concat(chunks);
+        chunks.length = 0;
+      }
+      spill.write(buf);
+      tail = Buffer.concat([tail, buf]);
+      if (tail.length > OUTPUT_TAIL) tail = tail.subarray(tail.length - OUTPUT_TAIL);
     };
     child.stdout.on("data", take);
     child.stderr.on("data", take);
     let settled = false;
-    const timer = setTimeout(() => child.kill(), timeoutMs);
+    let timedOut = false;
+    let spawnError = null;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
     const onAbort = () => child.kill();
     if (signal?.aborted) child.kill();
     else signal?.addEventListener("abort", onAbort);
+    const endSpill = () => {
+      if (!spill) return;
+      const stream = spill;
+      spill = null;
+      stream.end();
+    };
     const finish = (fn) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      endSpill();
       if (temporary) {
         try { fs.rmSync(temporary, { force: true }); } catch { /* 临时脚本删不掉也不影响结果 */ }
       }
       fn();
     };
-    child.on("error", (error) => finish(() => reject(error)));
+    const failStart = () => {
+      const stop = describeCommandStop({ spawnError, timedOut, aborted: false, code: null, timeoutMs });
+      reject(new Error(stop?.message || spawnError?.message || "命令没有启动"));
+    };
+    child.on("error", (error) => {
+      if (timedOut) return;
+      spawnError = error;
+      setTimeout(() => {
+        if (!settled) finish(failStart);
+      }, 30);
+    });
     child.on("close", (code) => {
-      finish(() => {
-        if (signal?.aborted) {
-          const error = new Error("已停止");
+      // 让 error 事件先落到 spawnError，避免「还没启动」被记成超时或被取消。
+      setImmediate(() => finish(() => {
+        const stop = describeCommandStop({
+          spawnError,
+          timedOut,
+          aborted: Boolean(signal?.aborted),
+          code,
+          timeoutMs,
+        });
+        if (stop?.kind === "abort") {
+          const error = new Error(stop.message);
           error.name = "AbortError";
           reject(error);
           return;
         }
-        if (code === null) {
-          reject(new Error(`命令超过 ${Math.round(timeoutMs / 1000)} 秒，已停止。`));
+        if (stop) {
+          reject(new Error(stop.message));
           return;
         }
-        const text = stripNoise(decodeOutput(Buffer.concat(chunks)).replace(/\u0000/g, ""));
-        resolve({ code, out: dropped ? `${text}\n…（输出超过 ${Math.round(outputBytes / 1024 / 1024)} MB，后面省略了）` : text });
-      });
+        const raw = spillPath ? tail : Buffer.concat(chunks);
+        const text = stripNoise(decodeOutput(raw).replace(/\u0000/g, ""));
+        resolve({
+          code,
+          out: formatCommandOutput(text, { truncated: Boolean(spillPath), spillPath, limitBytes: outputBytes }),
+        });
+      }));
     });
   });
 }

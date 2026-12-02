@@ -273,6 +273,12 @@ async function requestStream(profile, config, messages, tools, send, sendThink, 
       response = await call(built, signal);
     }
   }
+  // 429 和 5xx 再给一次机会：上游偶发抽风很常见，等 1.2 秒重试，
+  // 仍失败才把原因抛给用户。已经 abort 就不重试。
+  if (!response.ok && (response.status === 429 || response.status >= 500) && !signal?.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.ARCA_RETRY_DELAY_MS) || 1200));
+    if (!signal?.aborted) response = await call(built, signal);
+  }
   if (!response.ok) {
     const detail = await response.text();
     const error = new Error(explainStatus(response.status, detail));
@@ -401,19 +407,37 @@ function joinCompletions(base) {
 }
 
 async function call(built, signal) {
+  // 首字节超时：只管到响应头到达为止。之后的流式读取不能被这个超时砍断。
+  const controller = new AbortController();
+  let timedOut = false;
+  const relay = () => controller.abort();
+  if (signal) {
+    // 一个回合里会发很多次请求，监听器不设上限，避免满 10 个就刷警告。
+    if (typeof signal.setMaxListeners === "function") signal.setMaxListeners(0);
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", relay, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Number(process.env.ARCA_FIRST_BYTE_MS) || 60_000);
   try {
-    return await fetch(built.url, {
+    const response = await fetch(built.url, {
       method: "POST",
-      signal,
+      signal: controller.signal,
       headers: built.headers,
       body: JSON.stringify(built.body),
     });
+    clearTimeout(timer);
+    return response;
   } catch (error) {
+    clearTimeout(timer);
     if (signal?.aborted) {
       const stopped = new Error("已停止");
       stopped.name = "AbortError";
       throw stopped;
     }
+    if (timedOut) throw new Error("接口 60 秒没有应答（连响应头都没到）。");
     if (error?.name === "TimeoutError" || error?.name === "AbortError") throw new Error("接口没有在时间内应答。");
     throw new Error("连不上这个接口。");
   }
@@ -580,7 +604,7 @@ async function readChat(response, send, sendThink) {
     if (!state.first) state.first = now;
     state.last = now;
   };
-  await readSse(response, (json) => {
+  const { sawDone } = await readSse(response, (json) => {
     if (json.error) {
       const raw = json.error?.message || json.error?.type || "";
       throw new Error(explainStatus(400, raw));
@@ -605,7 +629,16 @@ async function readChat(response, send, sendThink) {
     for (const call of delta.tool_calls ?? []) absorbCall(state.calls, call);
     for (const call of choice.message?.tool_calls ?? []) absorbCall(state.calls, call);
   });
-  return finish(state);
+  const result = finish(state);
+  // 既没有 finish_reason 也没有 [DONE] 就关了连接：多半是上游中途断开。
+  // 已经有内容就照常交回，只标 interrupted 让界面提示可能不完整；一个字都没有才算失败。
+  if (!result.finish && !sawDone) {
+    if (!result.content.trim() && !result.thinking.trim() && !result.toolCalls.length) {
+      throw new Error("模型连接中断了：还没收到任何内容就断了。");
+    }
+    result.interrupted = true;
+  }
+  return result;
 }
 
 async function readAnthropic(response, send, sendThink) {
@@ -615,7 +648,9 @@ async function readAnthropic(response, send, sendThink) {
     if (!state.first) state.first = now;
     state.last = now;
   };
-  await readSse(response, (json) => {
+  let sawStop = false;
+  const { sawDone } = await readSse(response, (json) => {
+    if (json.type === "message_stop") sawStop = true;
     // Anthropic 的输入用量在 message_start 的 json.message.usage 里，
     // message_delta 只回 output_tokens，所以两个事件都要读、并且合并。
     const raw = json.type === "message_start" ? json.message?.usage : json.usage;
@@ -676,6 +711,12 @@ async function readAnthropic(response, send, sendThink) {
     }
   }
   const result = finish(state);
+  if (!result.finish && !sawDone && !sawStop) {
+    if (!result.content.trim() && !result.thinking.trim() && !result.toolCalls.length) {
+      throw new Error("模型连接中断了：还没收到任何内容就断了。");
+    }
+    result.interrupted = true;
+  }
   if (replay.length) result.replay = replay;
   return result;
 }
@@ -709,12 +750,18 @@ async function readSse(response, onData) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let sawDone = false;
   const flush = (text) => {
     for (const line of text.split(/\r?\n/)) {
       // 空行和 ": ping" 心跳都不带 data:，这里一并跳过。
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
+      if (!data) continue;
+      // [DONE] 是 OpenAI 风格的正常收尾标记：记下来，后面用来判断是不是中途断流。
+      if (data === "[DONE]") {
+        sawDone = true;
+        continue;
+      }
       try {
         onData(JSON.parse(data));
       } catch (error) {
@@ -736,6 +783,7 @@ async function readSse(response, onData) {
   }
   // 收尾：最后一个 data: 可能真的没有换行结尾，不能丢。
   if (buffer.trim()) flush(buffer);
+  return { sawDone };
 }
 // 拉取模型清单：各家路径不同，按地址推断，拿不到就把原因说清楚。
 function modelsUrl(base) {

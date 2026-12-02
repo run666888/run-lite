@@ -285,12 +285,29 @@ export class BiliEngine {
     return stats;
   }
 
-  // 同步接口：给 projection 用，30 秒内算新鲜。
-  sessionSummary(sessionId) {
+  // 同步接口：给 projection 用。默认 30 秒内算新鲜；
+  // 冷启动、手动压缩之后缓存可能已经放了几分钟，放宽一点也比退回本地估算靠谱
+  // （本地是按字符数估的，长会话能算出九十万 token，和真正发出去的差一个数量级）。
+  sessionSummary(sessionId, maxAgeMs = 30_000) {
+    const age = maxAgeMs > 0 ? maxAgeMs : 30_000;
     const hit = this.sessions.get(sessionId);
-    if (!hit || Date.now() - hit.at > 30_000) return null;
-    if (!(hit.contextWindow >= 8000)) return null;
-    return hit;
+    if (hit && Date.now() - hit.at <= age && hit.contextWindow >= 8000) return hit;
+    // 逐会话缓存没命中（冷启动后还没人刷过、或者那一轮中途重启）时，
+    // 退回整份 /__bili/stats 快照：面板刷 /engine、定时器都会更新它。
+    // 有真数就别退回本地按字符估的几十万。
+    if (this.statsCache && Date.now() - this.statsAt <= age) {
+      const live = pickSession(this.statsCache, sessionId);
+      if (live && Number(live.contextWindow) >= 8000) {
+        return {
+          at: this.statsAt,
+          contextTokens: Number(live.contextTokens) || 0,
+          contextWindow: Number(live.contextWindow) || 0,
+          blocks: Number(live.blocks) || 0,
+          source: "snapshot",
+        };
+      }
+    }
+    return null;
   }
 
   stop() {
@@ -312,14 +329,28 @@ export class BiliEngine {
   }
 }
 
-function pickSession(stats, sessionId) {
-  if (!stats?.sessions) return null;
-  const wanted = String(sessionId ?? "");
+export function pickSession(stats, sessionId) {
+  if (!stats?.sessions?.length) return null;
+  const wanted = String(sessionId ?? "").trim();
   if (wanted) {
     const exact = stats.sessions.find((session) => session.id === wanted);
     if (exact) return exact;
+    // 前端只知道会话短号（列表里显示前 8 位），bili 里存的是完整 uuid：
+    //   arca-88c8e09c  ↔  arca-88c8e09c-852b-4d23-abd7-2fadecfb0731
+    // 短号按前缀匹配，命中多条取最近活跃的那条。
+    const byPrefix = stats.sessions
+      .filter((session) => {
+        const id = String(session.id ?? "");
+        return id.startsWith(wanted) || id.startsWith("arca-" + wanted);
+      })
+      .sort((a, b) => String(b.lastSeen ?? "").localeCompare(String(a.lastSeen ?? "")));
+    return byPrefix[0] ?? null;
   }
-  return null;
+  // 没指定会话时给最近活跃的那条：/engine 不带 session 也能拿到数字。
+  const recent = stats.sessions
+    .slice()
+    .sort((a, b) => String(b.lastSeen ?? "").localeCompare(String(a.lastSeen ?? "")));
+  return recent[0] ?? null;
 }
 
 // 体积统计：会话里 bili 自己的窗口估算、块数、前缀缓存命中率。

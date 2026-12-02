@@ -44,9 +44,14 @@ test("本地 API 只回显白名单 Origin，其余跨源请求 403", async (t) 
     stdio: ["ignore", "pipe", "pipe"],
   });
   const base = `http://127.0.0.1:${port}`;
-  t.after(() => {
+  t.after(async () => {
     child.kill();
-    fs.rmSync(data, { recursive: true, force: true });
+    if (child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));
+    try {
+      fs.rmSync(data, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+    } catch {
+      // Windows 上服务进程还会短暂占着数据目录，清理失败不影响结论。
+    }
   });
   await waitHealth(base);
 
@@ -82,6 +87,17 @@ test("本地 API 只回显白名单 Origin，其余跨源请求 403", async (t) 
     const res = await fetch(`${base}/health`, { headers: { origin: "null", "sec-fetch-site": "none" } });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("access-control-allow-origin"), "null");
+  });
+
+  await t.test("/health 带上 busy 和 startedAt，供 doctor 判断代码生效", async () => {
+    const res = await fetch(`${base}/health`);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(typeof body.busy, "boolean");
+    assert.equal(typeof body.startedAt, "number");
+    // 进程刚起来，startedAt 必须是刚才那一小会儿
+    assert.ok(body.startedAt <= Date.now());
+    assert.ok(Date.now() - body.startedAt < 5 * 60_000);
   });
 
   await t.test("OPTIONS 预检不再回 *", async () => {
