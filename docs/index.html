@@ -754,19 +754,19 @@
         <div class="dl"><span> </span><code>requestAnimationFrame(tick);</code></div>
       </div>
       <div class="dsnap"><span>data/edits/s-2041/motion.ts</span><span>2.1 KB</span></div>
-      <div class="dactions"><span class="b1">留这一版</span><span class="b2">丢，回到动手之前</span></div>
+      <div class="dactions"><span class="b1">保留这一版</span><span class="b2">回溯，回到动手之前</span></div>
     </div>
     <div class="copy">
       <h2>改一行，<br />也留一条退路。</h2>
-      <p class="sub">一轮里第一次动某个文件之前，先把原文留在 data/edits。整轮可以留下，也可以退回动手之前。写盘先写临时文件再换名，断电不会只留下半个文件。</p>
+      <p class="sub">一轮里第一次动某个文件之前，先把原文留在 data/edits。整轮可以保留，也可以回溯到动手之前。写盘先写临时文件再换名，断电不会只留下半个文件。</p>
       <div class="stack">
         <div>
           <h3>改哪一句，你说</h3>
           <p>选中一段直接说要怎么改；没有选中，就在光标处续写，不把整段重写。改完的语法错误会随下一次消息一起带上。</p>
         </div>
         <div>
-          <h3>留，还是丢</h3>
-          <p>「留」留下这一轮的结果，「丢」回到动手之前。两分钟内的多次修改合成一版，单个文件超过 2MB 就不留快照。</p>
+          <h3>保留，还是回溯</h3>
+          <p>「保留」收下这一轮的结果，「回溯」回到动手之前。每轮第一次动某个文件前留一份原文；单个文件超过 2MB 就不留快照。</p>
         </div>
         <div>
           <h3>验收只跑检查</h3>
@@ -823,7 +823,7 @@ apply: always
   <div class="points">
     <div>
       <h3>规则分三档</h3>
-      <p>rules/*.md 的头部写 apply。总长先截断，先截规则再截记忆，不挤掉别的。</p>
+      <p>rules/*.md 的头部写 apply。规则有自己的 8000 字预算，和记忆分开算。</p>
     </div>
     <div>
       <h3>记忆只追加</h3>
@@ -847,7 +847,7 @@ apply: always
   <div class="points">
     <div>
       <h3>两种引擎</h3>
-      <p>默认在进程里压缩和检索。也可以换成 billion-context，由它转发模型请求，并接管压缩、检索和提示缓存。</p>
+      <p>不装额外引擎时，压缩和检索在本地进程里做。装上 billion-context 并选中它，模型请求由它转发，压缩、检索和提示缓存都归它管。</p>
     </div>
     <div>
       <h3>和引擎用同一把尺</h3>
@@ -885,7 +885,7 @@ apply: always
       <div class="pchat">
         <div class="pmsg">在吗，帮我把 README 的安装步骤改短一点</div>
         <div class="ptag">【桌面】正在改 arca/README.md</div>
-        <div class="pmsg out">改好了，三处。要留这一版吗？</div>
+        <div class="pmsg out">改好了，三处。要保留这一版吗？</div>
         <div class="pmsg">留。顺便跑一下 typecheck</div>
         <div class="ptag">【桌面】typecheck 通过</div>
       </div>
@@ -911,7 +911,7 @@ apply: always
         </div>
       </div>
       <h3>另一台设备，只看不动手。</h3>
-      <p>点眼睛开一条一次性链接，同一局域网的手机打开就能看到这一轮的对话和工具。不能发消息，不能改文件，关掉就失效。</p>
+      <p>点眼睛开一条只读链接，同一局域网的手机打开就能看到这一轮的对话和工具。不能发消息，不能改文件；十分钟没有动静就自动失效，也能随时收回。</p>
     </article>
   </div>
 </section>
@@ -970,11 +970,11 @@ apply: always
     </div>
     <div class="spec">
       <h3>MCP</h3>
-      <p>用 stdio 接 MCP 服务器，工具和资源进同一份工具表。设置里加一条启动命令就能挂上；服务器没起来，别的工具照常。</p>
+      <p>用 stdio 接 MCP 服务器，工具进同一份工具表。设置里加一条启动命令就能挂上；服务器没起来，别的工具照常。</p>
     </div>
     <div class="spec">
       <h3>命令行</h3>
-      <p><code>npm run cli -- "…"</code> 跑一轮；--continue 接着上一个会话，--repl 进交互，--think 打开思考。退出码 0 完成、1 出错、2 还要人拍板。</p>
+      <p><code>npm run headless -- "…"</code> 跑一轮；--continue 接着上一个会话，--repl 进交互，--think 打开思考。退出码 0 完成、1 出错、2 还要人拍板。</p>
     </div>
     <div class="spec">
       <h3>并行只读</h3>

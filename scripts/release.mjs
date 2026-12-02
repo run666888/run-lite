@@ -89,7 +89,9 @@ if (!verifyOnly) {
   if (dirtyOutput()) console.warn("⚠ 工作区还有未提交的改动，发出去的包会包含它们，但 Git 里的版本号可能对不上。");
   // 直接调本地依赖里的可执行文件，绕开 npm 脚本与 Windows .cmd 两层壳
   run(process.execPath, [path.join("node_modules", "typescript", "bin", "tsc"), "--noEmit"], { cwd: "shell" });
+  process.env.ARCA_RELEASE = "1";
   run(process.execPath, [path.join("node_modules", "vite", "bin", "vite.js"), "build"], { cwd: "shell" });
+  delete process.env.ARCA_RELEASE;
   run(process.execPath, [path.join("node_modules", "electron-builder", "out", "cli", "cli.js"), "--win", "nsis", "--publish", "always"]);
   for (const name of wanted) {
     const file = path.join(ROOT, "release", name);

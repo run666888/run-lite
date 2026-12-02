@@ -6,6 +6,7 @@ desktop/node_modules/
 # 构建产物
 shell/dist/
 release/
+release-*/
 dist/
 
 # 内置引擎：vendor 里的 dist 要随仓库一起走

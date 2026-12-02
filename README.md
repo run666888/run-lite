@@ -225,6 +225,7 @@ member 号发斜杠命令会收到「这个号没有管理员权限。要改设�
 - Word：.docx 直接排版预览，.doc 旧格式交给系统程序。
 - PDF：使用 Electron 内置 PDF 查看器。
 - 图片/视频/音频直接预览；PPTX/XLSX 交给系统程序。
+- 「打开方式」下拉：在编辑器、系统默认程序之外，还列出这台机器上真装了的、能开该类型的程序（VS Code、Cursor、Notepad++、Typora、Word/Excel/PowerPoint、Edge/Chrome、画图、照片、VLC、7-Zip），以及「在文件管理器里打开」。程序探测在 `runtime/openers.mjs`：先查常见安装路径（含各盘符根目录），Office 走注册表 App Paths；菜单挂在 body 上（portal + fixed 定位），不再被消息列表的 `overflow` 裁掉。
 
 ## 许可
 

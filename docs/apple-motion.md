@@ -48,7 +48,7 @@
 
 | 目标 | 改动 | 位置 |
 |---|---|---|
-| 弹层内容 | 淡入 + 上移 8px + 98%→100%，220ms Ease Out | `.icons-editor` `.quick-open` `.model-pop` `.stats-pop` `.question-card` `.mode-pop` `.drive-pop` `.ws-pop` |
+| 弹层内容 | 淡入 + 上移 8px + 98%→100%，220ms Ease Out | `.quick-open` `.model-pop` `.stats-pop` `.question-card` `.mode-pop` `.drive-pop` `.ws-pop` `.session-menu` |
 | 遮罩 | 只淡入 160ms，不再整屏缩放 | `.modal-backdrop` |
 | 弹层选项 | 逐条上浮 4px，错峰 40ms，最多 5 档 | `.question-option:nth-child()` |
 | 列表/卡片 | 新行 160ms 淡入上浮 4px | `.todos > li` `.agent-card` `.usage-card` `.message:last-child` |
@@ -112,7 +112,7 @@ npm run build --prefix shell
 
 ## 7. 已知取舍
 
-- **没有退场动画**：React 卸载即消失。要做退场得引入挂载状态机或 View Transition API，属单独议题。
+- **退场动画**：已用 `usePresence` 补齐（见第 10 节），覆盖 6 个弹层；页面级切换仍是立即卸载。
 - **圆角未统一**：只定义了令牌，没有批量改，避免一次性改变整体视觉。
 - **`ease` 未全量替换**：120ms 的颜色过渡里差异肉眼不可辨，保留原值以降低回归面。
 - **`scale` 属性**：按下反馈用独立 `scale` 而非 `transform`，这样不会覆盖各组件自己的 `transform`（如选项的 translateX、发送键的缩放）。需要 Chromium 104+，项目现有环境满足。
@@ -145,7 +145,7 @@ npm run build --prefix shell
 | P5 | ~~开关偏慢~~ 已改善 | `styles.css:809` `.switch i` 现为 `transform var(--dur-panel)`（220ms）+ `width var(--dur-tap)`（120ms），原 280/160 | 目测确认即可 |
 | P6 | ~~颜色过渡未归令牌~~ 已做 | 三份 CSS `transition` 内裸 `ease` / `linear` 为 0；`v2.css:1070` 的 `0.12s ease` 已改 `var(--dur-tap) var(--ease-standard)` | 唯一保留的 `linear` 是 `runlite.css:2427` 进度条宽度，刻意 |
 | P7 | ~~reduced-motion 两份~~ 已做 | `styles.css` 旧 reduce 块（885-890）已删，只留 `motion.css` 的 0.01ms 版本，并在其中补 `::view-transition-*{animation:none}` | 无障碍行为不变，`transitionend` 仍会触发 |
-| P8 | 没有退场动画 | React 卸载即消失，弹层关闭是硬切 | 单独议题：挂载状态机或 View Transition API |
+| P8 | ~~没有退场动画~~ 已做 | `presence.ts` 的 `usePresence`：关闭先挂 `is-closing` 播 200ms 淡出，计时器到点再卸载；已接入运行/工作模式、模型、思考深度、用量、快速打开、提问卡 | 见第 10 节 |
 
 ### 复现命令
 
@@ -184,4 +184,49 @@ cd arca\shell\src
 (Select-String -Path motion.css -Pattern 'settings-body .panel-section' -AllMatches).Matches.Count   # 1
 (Select-String -Path motion.css -Pattern '^input,$' -AllMatches).Matches.Count                     # 1
 (Select-String -Path styles.css -Pattern 'animation: rise' -AllMatches).Matches.Count              # 1
+```
+
+## 10. 退场动画（2026-11-29 22:55 落地，P8）
+
+做法：`arca/shell/src/presence.ts` 的 `usePresence(open, exit = 200)`。
+`open` 变 false 时不立刻卸载：先挂 `closing`，等 `--dur-exit`（200ms）后再从 DOM 摘掉，期间 `pointer-events: none`。
+用计时器而不是 `animationend`：系统开着「减少动态效果」时动画会被压到 0.01ms，计时器照样收尾，不会出现关不掉的菜单。
+
+| 已接入 | 位置 | 退场类 |
+|---|---|---|
+| 运行模式 / 工作模式 | `App.tsx` 的 `modePresence` `drivePresence` | `.mode-pop.is-closing` / `.mode-pop.drive-pop.is-closing` |
+| 模型 / 思考深度 | `App.tsx` 的 `modelPresence` `depthPresence` | `.model-pop.is-closing` / `.depth-pop.is-closing` |
+| 用量明细 | `App.tsx` `StatsMeter` 里的 `presence` | `.stats-pop.is-closing` |
+| 快速打开（Ctrl+P） | `code.tsx:88` 的 `quickPresence` | `.quick-open.is-closing` + `.quick-mask.is-closing` |
+| 提问卡 | `App.tsx:258` 的 `questionPresence`；`panels.tsx` `QuestionCard` 新增 `closing` 参数 | `.question-card.is-closing` |
+
+CSS：`@keyframes apple-pop-out`（下移 6px + 98% 缩放，200ms `--ease-exit`）、`@keyframes apple-fade-out`（遮罩只淡出）。退出比进入（220ms）快一档：用户已经决定离开，动画只交代方向。
+
+提问卡的坑：退场那 200ms 里 `question` 已经清空，内容要从 `lastQuestion` 这个 ref 里取，否则卡片会先变成空白再淡出。
+
+接入新浮层的三步：
+
+1. 组件里 `const p = usePresence(open);`，渲染条件从 `{open && ...}` 改成 `{p.mounted && ...}`。
+2. 根元素 className 追加 `${p.closing ? " is-closing" : ""}`。
+3. `motion.css` 的退出选择器列表里加上这个类。
+
+**上一版的三项「未接入」已经全部处理完**：
+
+- `.session-menu`（右键菜单）：`App.tsx` 里 `usePresence(Boolean(ctxMenu))`，并且把最后一份数据存进 `lastCtx` ref——
+  退场那 200ms `ctxMenu` 已经是 `null`，不缓存的话菜单会先变空再淡出（和提问卡同一个坑）。
+  `ctx-mask` 同时挂 `.is-closing` 淡出。
+- `.ws-pop`（工作区选择器）：关闭动作不经过 `usePresence`，而是组件内自持退场——
+  `requestClose()` 先置 `closing` 播 `apple-pop-out`，等 `EXIT_MS` 再通知父级卸载。
+  父级三个调用点（切换/添加/移动/默认）都不用改，backdrop 点击、Esc、关闭键、取消键、选择成功后统一走它。
+- `.icons-editor`：`panels.tsx` 里导出但全仓库无调用点，已按死代码删除（组件 194 行 + `EMOJI`/`DEFAULT_ICONS`/`DOCK_OPTIONS`），
+  对应 `runlite.css` 170 行样式与 `motion.css` 两处选择器一并清掉，`.modal-backdrop` 遮罩保留。
+
+### 复现
+
+```powershell
+cd arca
+node scripts/check-motion.mjs   # 15 项一致性检查：时长、类名、遮罩、退出出口、curve
+cd arca\shell\src
+Select-String -Path motion.css -Pattern 'is-closing' -AllMatches | Measure-Object | Select-Object -ExpandProperty Count   # 13
+Select-String -Path *.tsx -Pattern 'usePresence' | Measure-Object | Select-Object -ExpandProperty Count                  # 8
 ```
